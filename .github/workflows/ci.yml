@@ -1,0 +1,105 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  UV_FROZEN: "1"
+
+jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: uv sync --extra cpu
+      - run: uv run --no-sync ruff format --check .
+      - run: uv run --no-sync ruff check .
+      - run: uv run --no-sync mypy
+      - name: Check JavaScript syntax
+        shell: bash
+        run: |
+          find src/edgegauge/web/js -name '*.js' -print0 |
+            while IFS= read -r -d '' file; do node --check --input-type=module < "$file"; done
+
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, python: "3.11" }
+          - { os: ubuntu-24.04, python: "3.13" }
+          - { os: ubuntu-24.04-arm, python: "3.13" }
+          - { os: windows-2025, python: "3.13" }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: ${{ matrix.python }}
+      - run: uv sync --extra cpu
+      - run: uv run --no-sync pytest --ignore tests/browser
+
+  browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: uv sync --extra cpu --group browser
+      - run: uv run --no-sync playwright install --with-deps chromium-headless-shell
+      - run: uv run --no-sync pytest tests/browser
+
+  container:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: docker compose up --build --wait --wait-timeout 60
+      - name: Run the demo against the container
+        run: |
+          uv sync --extra cpu
+          uv run --no-sync python examples/make_models.py
+          python3 examples/demo.py --iterations 50 --rounds 2
+      - if: failure()
+        run: docker compose logs
+
+  # The same command that a model repository would use, on a pair with a known answer.
+  gate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: uv sync --extra cpu
+      - run: uv run --no-sync python examples/make_models.py
+      - name: Accept a faster model
+        run: uv run --no-sync edgegauge gate data/models/tiny-cnn-v2.onnx data/models/tiny-cnn-v1.onnx
+      - name: Refuse a slower model
+        shell: bash
+        run: |
+          code=0
+          uv run --no-sync edgegauge gate data/models/tiny-cnn-v1.onnx data/models/tiny-cnn-v2.onnx || code=$?
+          test "$code" -eq 1
