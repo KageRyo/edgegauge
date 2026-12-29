@@ -1,0 +1,69 @@
+/** Three significant digits are enough for a measurement with this much noise. */
+export function number(value) {
+  if (value === null || value === undefined) return "–";
+  const size = Math.abs(value);
+  if (size >= 1000) return Math.round(value).toLocaleString("en-US");
+  if (size >= 100) return value.toFixed(0);
+  if (size >= 10) return value.toFixed(1);
+  if (size >= 1) return value.toFixed(2);
+  if (size === 0) return "0";
+  return value.toPrecision(2);
+}
+
+export const ms = (value) => (value === null || value === undefined ? "–" : `${number(value)} ms`);
+
+export const percent = (value, digits = 0) =>
+  value === null || value === undefined ? "–" : `${value.toFixed(digits)}%`;
+
+export const change = (value) =>
+  value === null || value === undefined ? "–" : `${value > 0 ? "+" : ""}${value.toFixed(1)}%`;
+
+export function bytes(size) {
+  return size >= 1024 ** 2 ? `${(size / 1024 ** 2).toFixed(1)} MB` : `${Math.ceil(size / 1024)} KB`;
+}
+
+export function megabytes(value) {
+  if (value === null || value === undefined) return "–";
+  return value >= 10240 ? `${(value / 1024).toFixed(1)} GB` : `${Math.round(value).toLocaleString("en-US")} MB`;
+}
+
+export function when(iso) {
+  return new Date(iso).toLocaleString(undefined, {
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+export const shape = (dims) => (dims ? `[${dims.join(", ")}]` : "not declared");
+
+export const plural = (count, word) => `${count.toLocaleString("en-US")} ${word}${count === 1 ? "" : "s"}`;
+
+export const BACKENDS = { cpu: "CPU", cuda: "CUDA" };
+
+/** The command that repeats a run. Every option is spelled out, so later defaults cannot change it. */
+export function command(run) {
+  const c = run.config;
+  const parts = [
+    `edgegauge run ${run.model_name}:${run.model_version}`,
+    `--backend ${c.backend}`,
+    `--batch-size ${c.batch_size}`,
+    `--concurrency ${c.concurrency}`,
+    `--warmup ${c.warmup}`,
+    `--iterations ${c.iterations}`,
+    `--rounds ${c.rounds}`,
+    `--seed ${c.seed}`,
+    `--threads ${c.intra_op_threads}`,
+    `--optimization ${c.graph_optimization}`,
+  ];
+  for (const [name, size] of Object.entries(c.dims)) parts.push(`--dim ${quote(`${name}=${size}`)}`);
+  for (const [name, [low, high]] of Object.entries(c.input_ranges))
+    parts.push(`--input-range ${quote(`${name}=${low}:${high}`)}`);
+  return parts.join(" ");
+}
+
+/** Names come from the model file, so they must not be able to break out of the command. */
+function quote(text) {
+  return /^[\w.:/=-]+$/.test(text) ? text : `'${text.replaceAll("'", "'\\''")}'`;
+}
