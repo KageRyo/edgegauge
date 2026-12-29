@@ -27,14 +27,15 @@ def test_silent_fallback_to_the_cpu_counts_as_unavailable(cuda_compiled_in, monk
 def test_readings_follow_the_device_that_cuda_sees(monkeypatch):
     class Nvml:
         nvmlDeviceGetHandleByIndex = staticmethod(lambda index: index)
-        nvmlDeviceGetHandleByUUID = staticmethod(lambda uuid: uuid)
+        nvmlDeviceGetCount = staticmethod(lambda: 3)
+        nvmlDeviceGetUUID = staticmethod(lambda index: ("GPU-abc1", "GPU-def2", "GPU-abd3")[index])
 
     monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
     assert _first_cuda_device(Nvml) == 0
     monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "2,0")
     assert _first_cuda_device(Nvml) == 2
-    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "GPU-abc")
-    assert _first_cuda_device(Nvml) == "GPU-abc"
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "GPU-abd")  # Shortened, as CUDA allows.
+    assert _first_cuda_device(Nvml) == 2
     monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "-1")
     assert not GpuMonitor().available
 

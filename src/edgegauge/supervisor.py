@@ -30,7 +30,7 @@ PASSED_VARIABLES = frozenset(
     {
         *("PATH", "LD_LIBRARY_PATH", "HOME", "LANG", "LC_ALL", "TZ", "TMPDIR"),
         *("PYTHONHOME", "PYTHONPATH", "VIRTUAL_ENV", "OMP_NUM_THREADS"),
-        *("CUDA_VISIBLE_DEVICES", "CUDA_DEVICE_ORDER", "NVIDIA_VISIBLE_DEVICES"),
+        *("CUDA_VISIBLE_DEVICES", "NVIDIA_VISIBLE_DEVICES"),
         # Windows
         *("SYSTEMROOT", "WINDIR", "SYSTEMDRIVE", "TEMP", "TMP", "USERPROFILE"),
         *("PROGRAMFILES", "PROGRAMDATA", "APPDATA", "LOCALAPPDATA", "NUMBER_OF_PROCESSORS"),
@@ -59,9 +59,10 @@ def run_worker(
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
-        # CUDA numbers devices by speed unless told otherwise, NVML numbers them by slot.
-        env={"CUDA_DEVICE_ORDER": "PCI_BUS_ID"}
-        | {k: v for k, v in os.environ.items() if k.upper() in PASSED_VARIABLES},
+        # CUDA numbers devices by speed unless told otherwise. NVML and nvidia-smi go by slot, and
+        # the readings have to belong to the device that is measured.
+        env={k: v for k, v in os.environ.items() if k.upper() in PASSED_VARIABLES}
+        | {"CUDA_DEVICE_ORDER": "PCI_BUS_ID"},
         text=True,
         encoding="utf-8",
         errors="replace",

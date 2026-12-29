@@ -1,5 +1,6 @@
 """Registration and execution with real worker processes."""
 
+import io
 import time
 
 import builders as b
@@ -170,6 +171,59 @@ def test_the_server_closes_dead_runs_and_survives_a_broken_turn(
     assert executor.alive
     executor.close()
     assert service.store.get_run(dead.id).error_code == "interrupted"
+
+
+def test_runs_can_be_queued_while_another_process_measures(
+    service, register, settings, fast_config, cpu_environment, monkeypatch
+):
+    register(b.linear())
+    late = Service(settings)  # Started during the benchmark, so it knows no backends yet.
+    wait = late.environment
+    monkeypatch.setattr(late, "environment", lambda timeout=0.1: wait(timeout=0.1))
+    with service.exclusive():
+        assert register(b.linear()).label == "model:1"
+        good = late.submit("model", fast_config())
+        bad = late.submit("model", fast_config(backend="cuda"))
+    late._environment = cpu_environment
+    assert late.execute()
+    assert late.execute()
+    assert late.store.get_run(good.id).status is RunStatus.COMPLETED
+    assert late.store.get_run(bad.id).error_code == "backend_unavailable"
+
+
+def test_registering_a_known_file_does_not_wait(service, settings, register):
+    register(b.linear())
+    other = Service(settings)
+    content = io.BytesIO(b.linear().SerializeToString())
+    with service.exclusive():
+        began = time.monotonic()
+        _, created = other.register_model(content, name="model", version="1")
+    assert not created
+    assert time.monotonic() - began < 2
+
+
+def test_progress_never_goes_back(service, register, fast_config):
+    register(b.slow(repeats=30))
+    run = service.submit("model", fast_config(iterations=40, intra_op_threads=1))
+    seen = []
+    service.execute([run.id], on_progress=lambda _, state: seen.append(state["percent"]))
+    assert seen == sorted(seen)
+    assert any(0 < p < 50 for p in seen)
+
+
+def test_failing_detection_is_not_repeated_at_once(service, monkeypatch):
+    calls = []
+
+    def fail(**_):
+        calls.append(1)
+        raise EdgeGaugeError("worker_crashed", "simulated")
+
+    monkeypatch.setattr("edgegauge.environment.capture", fail)
+    service._environment = None
+    executor = Executor(service)
+    for _ in range(3):
+        executor._turn()
+    assert len(calls) == 1
 
 
 def test_looking_for_backends_waits_for_a_running_benchmark(settings, service, monkeypatch):

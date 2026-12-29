@@ -29,7 +29,7 @@ class Settings(BaseSettings):
     max_model_mb: int = Field(default=512, ge=1, le=2048)
     max_input_mb: int = Field(default=256, ge=1)
     max_memory_mb: int = Field(default=8192, ge=256)
-    max_run_seconds: int = Field(default=900, ge=1)
+    max_run_seconds: int = Field(default=1800, ge=1)
     check_timeout_seconds: int = Field(default=120, ge=1)
     max_queued_runs: int = Field(default=50, ge=1)
 

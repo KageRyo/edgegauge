@@ -59,8 +59,10 @@ export function useResource(path, interval) {
     } catch (error) {
       if (latest.current !== path) return;
       setState((old) => ({ data: old.data, error }));
-      // A run that is being watched should recover by itself after a short outage.
-      if (interval && error.code === "offline") timer.current = setTimeout(load, 3000);
+      // These pass by themselves: a short outage while watching a run, and a benchmark of
+      // another program that keeps the server from looking for backends.
+      if ((interval && error.code === "offline") || error.code === "benchmark_running")
+        timer.current = setTimeout(load, 3000);
     }
   }, [path]);
 

@@ -61,9 +61,10 @@ export function command(run) {
     `--threads ${c.intra_op_threads}`,
     `--optimization ${c.graph_optimization}`,
   ];
+  const names = [...Object.keys(c.dims), ...Object.keys(c.input_ranges)];
+  if (!names.every((name) => /^[\w.:/-]+$/.test(name))) return null;
   for (const [name, size] of Object.entries(c.dims)) parts.push(`--dim ${name}=${size}`);
   for (const [name, [low, high]] of Object.entries(c.input_ranges))
     parts.push(`--input-range ${name}=${low}:${high}`);
-  const text = parts.join(" ");
-  return /^[\w .:/=+-]+$/.test(text) ? text : null;
+  return parts.join(" ");
 }

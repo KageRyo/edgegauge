@@ -165,6 +165,19 @@ def test_names_from_a_model_file_are_shown_as_text(page, files):
     expect(page.get_by_text("<img src=x onerror=alert(1)>")).to_be_visible()
 
 
+def test_command_to_copy_leaves_out_unsafe_names(page):
+    page.goto("/")
+    script = """async (dims) => {
+        const { command } = await import("/static/js/format.js");
+        const config = { backend: "cpu", dims, input_ranges: {} };
+        return command({ model_name: "net", model_version: "1", config });
+    }"""
+    assert "--dim sequence=8" in page.evaluate(script, {"sequence": 8})
+    # Typical for exported language models, and two attempts to run something else.
+    for name in ("past_sequence_length + 1", "n&calc&", "$(id)"):
+        assert page.evaluate(script, {name: 8}) is None
+
+
 def test_narrow_screen_does_not_scroll_sideways(page):
     page.set_viewport_size({"width": 360, "height": 700})
     for path in ("models", "runs", "compare", "machine"):

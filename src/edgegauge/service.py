@@ -44,6 +44,7 @@ log = logging.getLogger("edgegauge")
 
 COPY_CHUNK = 1024 * 1024
 BUSY_HOST_PCT = 25.0
+DETECTION_RETRY_SECONDS = 60.0
 
 OnProgress = Callable[[RunRecord, dict[str, Any]], None]
 
@@ -136,21 +137,12 @@ class Service:
         try:
             with os.fdopen(descriptor, "wb") as target:
                 sha256, size = self._copy(source, target)
+            # A known file needs no check, so it does not have to wait for the machine.
+            if existing := self._known_version(name, version, sha256, dims, input_ranges):
+                return existing, False
             with self.exclusive(timeout=10):
-                existing = self._find_version(name, version)
-                if existing:
-                    if existing.sha256 != sha256:
-                        raise version_taken(name, version)
-                    # Settings that are left out mean "as before".
-                    if (dims and dims != existing.dims) or (
-                        input_ranges and input_ranges != existing.input_ranges
-                    ):
-                        raise EdgeGaugeError(
-                            "version_exists",
-                            f"{name}:{version} is already registered with other dimensions or "
-                            "input ranges. Set them for the run, or use a new version name.",
-                            status=409,
-                        )
+                # Another upload of the same file can have finished in the meantime.
+                if existing := self._known_version(name, version, sha256, dims, input_ranges):
                     return existing, False
                 record = self._check_upload(path, name, version, sha256, size, dims, input_ranges)
                 path.replace(self.model_path(sha256))
@@ -175,11 +167,24 @@ class Service:
             raise EdgeGaugeError("not_onnx", "The file is empty.", status=422)
         return sha.hexdigest(), size
 
-    def _find_version(self, name: str, version: str) -> ModelRecord | None:
+    def _known_version(
+        self, name: str, version: str, sha256: str, dims: Dims, ranges: Ranges
+    ) -> ModelRecord | None:
         try:
-            return self.store.get_model(f"{name}:{version}")
+            existing = self.store.get_model(f"{name}:{version}")
         except EdgeGaugeError:
             return None
+        if existing.sha256 != sha256:
+            raise version_taken(name, version)
+        # Settings that are left out mean "as before".
+        if (dims and dims != existing.dims) or (ranges and ranges != existing.input_ranges):
+            raise EdgeGaugeError(
+                "version_exists",
+                f"{name}:{version} is already registered with other dimensions or input ranges. "
+                "Set them for the run, or use a new version name.",
+                status=409,
+            )
+        return existing
 
     def _check_upload(
         self,
@@ -272,13 +277,13 @@ class Service:
         self.recover()
         model = self.store.get_model(model_ref)
         get_backend(config.backend)
-        status = next(b for b in self.environment()["backends"] if b["id"] == config.backend)
-        if not status["available"]:
-            raise EdgeGaugeError(
-                "backend_unavailable",
-                f"{status['label']} is not available here. {status['reason']}",
-                status=422,
-            )
+        try:
+            require_backend(self.environment(timeout=2), config.backend)
+        except EdgeGaugeError as error:
+            # Another process is measuring, so this one cannot look for backends yet. Queue the
+            # run anyway. The backend is checked again when its turn comes.
+            if error.code != "benchmark_running":
+                raise
         check = model.check_for(config.backend)
         if check and not check.ok:
             raise EdgeGaugeError(
@@ -346,6 +351,16 @@ class Service:
         return compare_runs(baseline, candidates, thresholds, models)
 
 
+def require_backend(environment: dict[str, Any], backend_id: str) -> None:
+    status = next(b for b in environment["backends"] if b["id"] == backend_id)
+    if not status["available"]:
+        raise EdgeGaugeError(
+            "backend_unavailable",
+            f"{status['label']} is not available here. {status['reason']}",
+            status=422,
+        )
+
+
 class _Execution:
     """One claimed run and the rounds collected for it so far."""
 
@@ -359,6 +374,7 @@ class _Execution:
 
     def record_environment(self) -> None:
         described = dict(self.service.environment())
+        require_backend(described, self.run.config.backend)
         described["cpu_busy_before_pct"] = psutil.cpu_percent(interval=0.5)
         described["effective_threads"] = self._threads()
         self.service.store.set_environment(self.run.id, described)
@@ -372,12 +388,13 @@ class _Execution:
         number = len(self.rounds) + 1
         store = self.service.store
 
-        phase = "starting"
+        phase, part = "starting", 0.0
 
         def report(event: dict[str, Any]) -> None:
-            nonlocal phase
+            nonlocal phase, part
             phase = event.get("phase", phase)
-            part = event["done"] / event["total"] if "done" in event else 0.0
+            if "done" in event:
+                part = event["done"] / event["total"]
             progress = {
                 "phase": phase,
                 "round": number,
@@ -455,7 +472,10 @@ def _execute(
     items: list[_Execution], stop: threading.Event, on_progress: OnProgress | None
 ) -> None:
     for item in items:
-        item.record_environment()
+        try:
+            item.record_environment()
+        except EdgeGaugeError as error:
+            item.end(RunStatus.FAILED, error.code, error.message)
     for number in range(max(i.run.config.rounds for i in items)):
         # Reverse every other round (A B, B A, ...), so that slow drift of the machine does not
         # always hit the same run.
@@ -487,6 +507,7 @@ class Executor:
         self._stop = threading.Event()
         self._wake = threading.Event()
         self._thread = threading.Thread(target=self._loop, name="executor", daemon=True)
+        self._detect_after = 0.0
 
     @property
     def alive(self) -> bool:
@@ -520,6 +541,18 @@ class Executor:
 
     def _turn(self) -> None:
         self._service.recover()
-        self._service.environment(timeout=1)  # Detect early, so the first page load is quick.
+        self._detect()
         while not self._stop.is_set() and self._service.store.has_queued():
             self._service.execute(stop=self._stop, lock_timeout=1)
+
+    def _detect(self) -> None:
+        """Look for backends before anyone asks, so that the first page load is quick."""
+        if time.monotonic() < self._detect_after:
+            return
+        try:
+            self._service.environment(timeout=1)
+        except EdgeGaugeError as error:
+            if error.code != "benchmark_running":
+                # It would fail again right away, and each attempt disturbs other benchmarks.
+                self._detect_after = time.monotonic() + DETECTION_RETRY_SECONDS
+                log.warning("Could not look for backends: %s", error.message)

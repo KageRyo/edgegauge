@@ -112,6 +112,14 @@ def test_gate_alternates_even_next_to_a_server(run, files, tmp_path, monkeypatch
     assert result["candidates"][0]["run"]["started_at"] < result["baseline"]["finished_at"]
 
 
+def test_reproduce_refuses_exports_with_another_meaning(run, tmp_path):
+    old = tmp_path / "old.json"
+    old.write_text(json.dumps({"format": "edgegauge-run", "format_version": 1, "run": {}}))
+    result = run("reproduce", old)
+    assert result.exit_code == cli.EXIT_ERROR
+    assert "incompatible" in result.stderr
+
+
 def test_reproduce_keeps_input_ranges(run, files, tmp_path):
     # Bytes from 0 to 255 are the default, but this table has only 100 rows.
     lookup = b.tokens()

@@ -7,7 +7,7 @@ const active = (page) => page.items.some((r) => r.status === "queued" || r.statu
 
 export function ModelPage({ id }) {
   const { data: model, error } = useResource(`/models/${id}`);
-  const { data: environment } = useResource("/environment");
+  const { data: environment, error: busy } = useResource("/environment");
   const { data: runs } = useResource(`/runs?model_id=${id}`, (page) => (active(page) ? 1500 : 0));
   const [remove, removal] = useAction(async () => {
     const extra = runs?.total ? ` and its ${plural(runs.total, "run")}` : "";
@@ -33,7 +33,11 @@ export function ModelPage({ id }) {
         <h2>Measure this model</h2>
         ${environment
           ? html`<${RunForm} model=${model} environment=${environment} />`
-          : html`<p class="quiet">Looking for usable backends.</p>`}
+          : html`<p class="quiet">
+              ${busy?.code === "benchmark_running"
+                ? "Another program is measuring on this machine. The settings appear when it has finished."
+                : (busy?.message ?? "Looking for usable backends.")}
+            </p>`}
       </section>
 
       ${runs?.items.length > 0 &&

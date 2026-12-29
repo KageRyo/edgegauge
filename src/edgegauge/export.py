@@ -11,6 +11,9 @@ from edgegauge import __version__
 from edgegauge.schemas import RunRecord
 from edgegauge.store import SAMPLE_COLUMNS, SampleRow
 
+# Raised when the meaning of a value changes. In version 1 throughput included encoding.
+FORMAT_VERSION = 2
+
 RUN_COLUMNS = (
     "run_id",
     "model",
@@ -56,7 +59,7 @@ def run_to_json(
     """Everything known about a run, including each measured inference."""
     return {
         "format": "edgegauge-run",
-        "format_version": 1,
+        "format_version": FORMAT_VERSION,
         "edgegauge": __version__,
         "run": run.model_dump(mode="json"),
         "timeline": timeline,

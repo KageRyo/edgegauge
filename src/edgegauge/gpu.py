@@ -68,8 +68,16 @@ class GpuMonitor:
 def _first_cuda_device(nvml: Any) -> Any:
     """NVML ignores CUDA_VISIBLE_DEVICES, so look up the first device it names."""
     chosen = os.environ.get("CUDA_VISIBLE_DEVICES", "0").split(",")[0].strip()
-    if chosen.startswith(("GPU-", "MIG-")):
+    if chosen.startswith("MIG-"):
         return nvml.nvmlDeviceGetHandleByUUID(chosen)
+    if chosen.startswith("GPU-"):
+        # CUDA accepts the first characters of the id as well.
+        for index in range(nvml.nvmlDeviceGetCount()):
+            handle = nvml.nvmlDeviceGetHandleByIndex(index)
+            uuid = nvml.nvmlDeviceGetUUID(handle)
+            if (uuid if isinstance(uuid, str) else uuid.decode()).startswith(chosen):
+                return handle
+        raise ValueError("CUDA_VISIBLE_DEVICES names a GPU that is not there")
     if not chosen.isdigit():
         raise ValueError("CUDA_VISIBLE_DEVICES hides every GPU")
     return nvml.nvmlDeviceGetHandleByIndex(int(chosen))

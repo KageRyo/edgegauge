@@ -10,7 +10,7 @@ services:
       EDGEGAUGE_ALLOW_REMOTE: "true"
       EDGEGAUGE_MAX_MODEL_MB: ${EDGEGAUGE_MAX_MODEL_MB:-512}
       EDGEGAUGE_MAX_MEMORY_MB: ${EDGEGAUGE_MAX_MEMORY_MB:-6144}
-      EDGEGAUGE_MAX_RUN_SECONDS: ${EDGEGAUGE_MAX_RUN_SECONDS:-900}
+      EDGEGAUGE_MAX_RUN_SECONDS: ${EDGEGAUGE_MAX_RUN_SECONDS:-1800}
     volumes:
       - data:/data
     # Uploads are buffered here before they are checked.

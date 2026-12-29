@@ -559,6 +559,10 @@ def _read_export(path: Path) -> RunRecord:
         content = json.loads(path.read_text(encoding="utf-8"))
         if content.get("format") != "edgegauge-run":
             raise ValueError
+        if content.get("format_version") != export.FORMAT_VERSION:
+            raise EdgeGaugeError(
+                "invalid_export", f"{path} was written by an incompatible EdgeGauge version."
+            )
         run = RunRecord.model_validate(content["run"])
     except (ValueError, KeyError, AttributeError):
         raise EdgeGaugeError("invalid_export", f"{path} is not an EdgeGauge run export.") from None
