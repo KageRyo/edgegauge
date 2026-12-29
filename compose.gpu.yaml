@@ -1,0 +1,9 @@
+# docker compose -f compose.yaml -f compose.gpu.yaml up --build
+# Needs an NVIDIA driver and the NVIDIA Container Toolkit (included in Docker Desktop).
+services:
+  edgegauge:
+    build:
+      args:
+        EXTRA: gpu
+    image: edgegauge:gpu
+    gpus: all

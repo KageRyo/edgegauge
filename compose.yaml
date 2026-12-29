@@ -1,0 +1,26 @@
+services:
+  edgegauge:
+    build: .
+    image: edgegauge:cpu
+    ports:
+      # Local machine only. EdgeGauge has no login, so do not publish this port to a network.
+      - "127.0.0.1:${EDGEGAUGE_PORT:-8765}:8765"
+    environment:
+      EDGEGAUGE_MAX_MODEL_MB: ${EDGEGAUGE_MAX_MODEL_MB:-512}
+      EDGEGAUGE_MAX_MEMORY_MB: ${EDGEGAUGE_MAX_MEMORY_MB:-6144}
+      EDGEGAUGE_MAX_RUN_SECONDS: ${EDGEGAUGE_MAX_RUN_SECONDS:-900}
+    volumes:
+      - data:/data
+    # Uploads are buffered here before they are checked.
+    tmpfs: /tmp:size=1g
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 1024
+    mem_limit: ${EDGEGAUGE_CONTAINER_MEMORY:-8g}
+    # Set this to imitate a smaller device, for example 2.
+    cpus: ${EDGEGAUGE_CONTAINER_CPUS:-0}
+    restart: unless-stopped
+
+volumes:
+  data:
