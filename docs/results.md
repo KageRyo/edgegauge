@@ -77,6 +77,8 @@ The CPU container with `EDGEGAUGE_CONTAINER_CPUS=2` and `EDGEGAUGE_CONTAINER_MEM
 
 The last row shows what happens without the automatic thread count (200 iterations per round): ten threads share two CPUs, the container is throttled, and throughput falls to 8%.
 
+![History of all runs on this page](images/runs.png)
+
 ## How repeatable is this?
 
 The first configuration was measured three times within two minutes:

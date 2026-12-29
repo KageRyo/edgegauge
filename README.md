@@ -58,6 +58,8 @@ $ uv run --no-sync edgegauge gate data/models/mobilenetv2-12.onnx data/models/mo
 - **Repeats results.** Settings, environment, input digest and every sample are stored and can be exported. `edgegauge reproduce` repeats an exported run on another machine.
 - **Stays in control.** Each round is a separate process with limits for time and memory. Runs wait in a queue, can be cancelled, and survive a restart.
 
+![Result of one run: latency table, resources, and the distribution of all samples](docs/images/run.png)
+
 ## Results
 
 MobileNetV2 on an Intel Core i7-12700KF and an NVIDIA RTX 3090, one image per inference:
@@ -69,7 +71,9 @@ MobileNetV2 on an Intel Core i7-12700KF and an NVIDIA RTX 3090, one image per in
 | 32-bit | CUDA | 1.27 ms | 2.50 ms | 731 | 285 ms | Faster |
 | 8-bit | CUDA | 1.54 ms | 2.89 ms | 618 | 268 ms | Faster, but slower than on the CPU |
 
-The last row is the kind of result EdgeGauge is for. The 8-bit model "runs on CUDA", yet 65 of its 68 operators have no GPU version and stay on the CPU, so the copies only cost time.
+The last row is the kind of result EdgeGauge is for. The 8-bit model "runs on CUDA", yet 65 of its 68 operators have no GPU version and stay on the CPU, so the copies only cost time. The model page shows it before you measure:
+
+![Page of the 8-bit model: 65 of 68 nodes stay on the CPU when CUDA is selected](docs/images/model.png)
 
 In a container limited to two CPUs, the same 32-bit model reaches 311 images/s. With the default thread count of ONNX Runtime it would be 24, because ten threads fight for two CPUs. EdgeGauge adjusts the count and records it.
 

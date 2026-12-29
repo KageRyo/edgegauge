@@ -58,6 +58,8 @@ $ uv run --no-sync edgegauge gate data/models/mobilenetv2-12.onnx data/models/mo
 - **可以重現。** 設定、環境、輸入資料的雜湊值和每一筆樣本都會保存，也能匯出。`edgegauge reproduce` 可以在另一台機器重跑匯出的測試。
 - **不會失控。** 每一輪都是獨立程序，有時間與記憶體上限。測試依序執行，可以取消，重新啟動後佇列還在。
 
+![單次測試的結果：延遲表、資源用量與所有樣本的分布](docs/images/run.png)
+
 ## 實測結果
 
 MobileNetV2 在 Intel Core i7-12700KF 與 NVIDIA RTX 3090 上，每次推論一張影像：
@@ -69,7 +71,9 @@ MobileNetV2 在 Intel Core i7-12700KF 與 NVIDIA RTX 3090 上，每次推論一�
 | 32 位元 | CUDA | 1.27 ms | 2.50 ms | 731 | 285 ms | 較快 |
 | 8 位元 | CUDA | 1.54 ms | 2.89 ms | 618 | 268 ms | 較快，但比放在 CPU 上慢 |
 
-最後一列正是需要 EdgeGauge 的情況。這個 8 位元模型看起來「跑在 CUDA 上」，但 68 個算子有 65 個沒有 GPU 版本，仍留在 CPU，多出來的只有搬資料的時間。
+最後一列正是需要 EdgeGauge 的情況。這個 8 位元模型看起來「跑在 CUDA 上」，但 68 個算子有 65 個沒有 GPU 版本，仍留在 CPU，多出來的只有搬資料的時間。模型頁在量測前就會顯示這件事：
+
+![8 位元模型頁：選擇 CUDA 時，68 個節點有 65 個留在 CPU](docs/images/model.png)
 
 在限制兩顆 CPU 的容器裡，同一個 32 位元模型每秒可處理 311 張影像。如果照 ONNX Runtime 預設的執行緒數，只剩 24 張，因為十個執行緒在搶兩顆 CPU。EdgeGauge 會自動調整執行緒數並記錄下來。
 
