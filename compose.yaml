@@ -6,6 +6,8 @@ services:
       # Local machine only. EdgeGauge has no login, so do not publish this port to a network.
       - "127.0.0.1:${EDGEGAUGE_PORT:-8765}:8765"
     environment:
+      # Safe because of the 127.0.0.1 above.
+      EDGEGAUGE_ALLOW_REMOTE: "true"
       EDGEGAUGE_MAX_MODEL_MB: ${EDGEGAUGE_MAX_MODEL_MB:-512}
       EDGEGAUGE_MAX_MEMORY_MB: ${EDGEGAUGE_MAX_MEMORY_MB:-6144}
       EDGEGAUGE_MAX_RUN_SECONDS: ${EDGEGAUGE_MAX_RUN_SECONDS:-900}

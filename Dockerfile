@@ -11,12 +11,11 @@ RUN uv sync --frozen --no-dev --no-editable --extra "$EXTRA"
 FROM python:3.13-slim-trixie
 RUN useradd --uid 10001 --create-home app && install -d -o app -g app /data
 COPY --from=build /app/.venv /app/.venv
-# Inside the container it has to listen on all interfaces. compose.yaml publishes the port on
-# 127.0.0.1 only.
+# A container has to listen on all interfaces. EdgeGauge refuses that until EDGEGAUGE_ALLOW_REMOTE
+# is set, which compose.yaml does next to the setting that publishes the port on 127.0.0.1 only.
 ENV PATH=/app/.venv/bin:$PATH \
     PYTHONUNBUFFERED=1 \
     EDGEGAUGE_HOST=0.0.0.0 \
-    EDGEGAUGE_ALLOW_REMOTE=true \
     EDGEGAUGE_DATA_DIR=/data \
     EDGEGAUGE_LOCK_FILE=/data/execution.lock
 USER app
