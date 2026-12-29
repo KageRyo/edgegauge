@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
+import importlib.util
+import logging
 import os
 import re
 import tempfile
@@ -37,6 +40,8 @@ from edgegauge.settings import MIB, Settings
 from edgegauge.store import SampleRow, Store, new_id, now, version_taken
 from edgegauge.supervisor import Cancelled, run_worker
 
+log = logging.getLogger("edgegauge")
+
 COPY_CHUNK = 1024 * 1024
 BUSY_HOST_PCT = 25.0
 
@@ -45,6 +50,12 @@ OnProgress = Callable[[RunRecord, dict[str, Any]], None]
 
 class Service:
     def __init__(self, settings: Settings) -> None:
+        if importlib.util.find_spec("onnxruntime") is None:
+            raise EdgeGaugeError(
+                "no_runtime",
+                "ONNX Runtime is not installed. Install edgegauge with the 'cpu' or 'gpu' extra.",
+                status=500,
+            )
         settings.prepare()
         self.settings = settings
         self.store = Store(settings.database)
@@ -457,7 +468,8 @@ class Executor:
         self._thread.join(timeout=10)
 
     def _loop(self) -> None:
-        self._service.environment()
+        with contextlib.suppress(EdgeGaugeError):
+            self._service.environment()  # Detect early, so the first page load does not wait.
         while not self._stop.is_set():
             # The CLI can add runs from another process, so look at the database regularly.
             self._wake.wait(timeout=1.0)
@@ -466,5 +478,10 @@ class Executor:
                 try:
                     if not self._service.execute(stop=self._stop, lock_timeout=1):
                         break
-                except EdgeGaugeError:
-                    break  # Another process holds the machine. Try again on the next turn.
+                except EdgeGaugeError as error:
+                    if error.code != "benchmark_running":
+                        log.warning("Run failed to start: %s", error.message)
+                    break  # Try again on the next turn.
+                except Exception:
+                    log.exception("Unexpected error while running a benchmark")
+                    break

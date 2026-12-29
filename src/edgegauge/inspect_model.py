@@ -12,8 +12,8 @@ from pathlib import Path
 from typing import Any
 
 import onnx
-from google.protobuf.message import DecodeError
-from onnx import GraphProto, ModelProto, NodeProto, TensorProto
+from google.protobuf.message import DecodeError, Message
+from onnx import ModelProto, NodeProto, TensorProto
 
 from edgegauge.errors import EdgeGaugeError
 from edgegauge.inputs import SUPPORTED_DTYPES
@@ -27,8 +27,14 @@ FORBIDDEN_OPERATORS = frozenset({("com.microsoft", "EPContext")})
 
 def inspect_model(path: Path) -> dict[str, Any]:
     model = _parse(path)
-    _refuse_external_data(model)
-    _refuse_unknown_operators(model)
+    _refuse_unsafe_parts(model)
+    initializers = {t.name for t in model.graph.initializer}
+    inputs = [_tensor_spec(v) for v in model.graph.input if v.name not in initializers]
+    outputs = [_tensor_spec(v, is_input=False) for v in model.graph.output]
+    if not inputs:
+        raise EdgeGaugeError(
+            "no_inputs", "The model has no inputs, so there is nothing to feed.", status=422
+        )
     try:
         onnx.checker.check_model(model)
     except Exception as error:
@@ -38,13 +44,6 @@ def inspect_model(path: Path) -> dict[str, Any]:
             status=422,
         ) from error
 
-    initializers = {t.name for t in model.graph.initializer}
-    inputs = [_tensor_spec(v) for v in model.graph.input if v.name not in initializers]
-    outputs = [_tensor_spec(v, is_input=False) for v in model.graph.output]
-    if not inputs:
-        raise EdgeGaugeError(
-            "no_inputs", "The model has no inputs, so there is nothing to feed.", status=422
-        )
     operators = Counter(n.op_type for n in model.graph.node)
     return {
         "ir_version": model.ir_version,
@@ -113,64 +112,42 @@ def _tensor_spec(value: Any, *, is_input: bool = True) -> dict[str, Any]:
     return {"name": value.name, "dtype": dtype, "shape": shape}
 
 
-def _refuse_external_data(model: ModelProto) -> None:
-    for tensor in _all_tensors(model):
-        if tensor.data_location == TensorProto.EXTERNAL or tensor.external_data:
-            raise EdgeGaugeError(
-                "external_data",
-                f"Tensor '{tensor.name}' is stored in a separate file. "
-                "Save the model as one file and try again.",
-                status=422,
-            )
-
-
-def _refuse_unknown_operators(model: ModelProto) -> None:
+def _refuse_unsafe_parts(model: ModelProto) -> None:
     local = {(f.domain, f.name) for f in model.functions}
-    for node in _all_nodes(model):
-        key = (node.domain, node.op_type)
-        if key in FORBIDDEN_OPERATORS or (node.domain not in ALLOWED_DOMAINS and key not in local):
-            raise EdgeGaugeError(
-                "custom_operator",
-                f"Operator '{node.domain or 'ai.onnx'}::{node.op_type}' is not built into "
-                "ONNX Runtime. EdgeGauge does not load custom operator libraries.",
-                status=422,
-            )
+    for part in _walk(model):
+        if isinstance(part, TensorProto):
+            if part.data_location == TensorProto.EXTERNAL or part.external_data:
+                raise EdgeGaugeError(
+                    "external_data",
+                    f"Tensor '{part.name}' is stored in a separate file. "
+                    "Save the model as one file and try again.",
+                    status=422,
+                )
+        elif isinstance(part, NodeProto):
+            key = (part.domain, part.op_type)
+            built_in = part.domain in ALLOWED_DOMAINS or key in local
+            if key in FORBIDDEN_OPERATORS or not built_in:
+                raise EdgeGaugeError(
+                    "custom_operator",
+                    f"Operator '{part.domain or 'ai.onnx'}::{part.op_type}' is not built into "
+                    "ONNX Runtime. EdgeGauge does not load custom operator libraries.",
+                    status=422,
+                )
 
 
-def _all_nodes(model: ModelProto) -> Iterator[NodeProto]:
-    pending = [*model.graph.node, *(n for f in model.functions for n in f.node)]
+def _walk(root: Message) -> Iterator[Message]:
+    """Every message in the file, wherever it is nested.
+
+    Tensors and nodes can sit in subgraphs, attributes, function bodies, attribute defaults of
+    functions and more. Following every field means no such place can be forgotten.
+    """
+    pending = [root]
     while pending:
-        node = pending.pop()
-        yield node
-        for graph in _subgraphs(node):
-            pending.extend(graph.node)
-
-
-def _all_tensors(model: ModelProto) -> Iterator[TensorProto]:
-    yield from _graph_tensors(model.graph)
-    for node in _all_nodes(model):
-        for attribute in node.attribute:
-            # Look at the fields themselves. The declared attribute type can be wrong.
-            if attribute.HasField("t"):
-                yield attribute.t
-            if attribute.HasField("sparse_tensor"):
-                yield from (attribute.sparse_tensor.values, attribute.sparse_tensor.indices)
-            yield from attribute.tensors
-        for graph in _subgraphs(node):
-            yield from _graph_tensors(graph)
-
-
-def _graph_tensors(graph: GraphProto) -> Iterator[TensorProto]:
-    yield from graph.initializer
-    for sparse in graph.sparse_initializer:
-        yield from (sparse.values, sparse.indices)
-
-
-def _subgraphs(node: NodeProto) -> Iterator[GraphProto]:
-    for attribute in node.attribute:
-        if attribute.HasField("g"):
-            yield attribute.g
-        yield from attribute.graphs
+        message = pending.pop()
+        yield message
+        for field, value in message.ListFields():
+            if field.message_type is not None:
+                pending.extend([value] if isinstance(value, Message) else value)
 
 
 def _first_line(error: Exception) -> str:

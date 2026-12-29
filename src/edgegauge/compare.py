@@ -120,6 +120,7 @@ def _compare(
     return {
         "run": cand.model_dump(mode="json"),
         "verdict": verdict,
+        "may_be_slower": verdict == REGRESSION or any(_leans_worse(m) for m in metrics),
         "changed": changed,
         "blockers": blockers,
         "notes": notes,
@@ -233,6 +234,12 @@ def _judge(worse_pct: float, limit: float, base: list[float], cand: list[float])
         if overlap:
             return INCONCLUSIVE
     return REGRESSION if worse_pct > 0 else IMPROVEMENT
+
+
+def _leans_worse(metric: dict[str, Any]) -> bool:
+    """An unclear result that points towards a regression, not towards an improvement."""
+    worse = (metric["change_pct"] or 0) > 0
+    return metric["verdict"] == INCONCLUSIVE and worse is metric["lower_is_better"]
 
 
 def _overall(verdicts: list[str]) -> str:

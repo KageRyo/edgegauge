@@ -22,16 +22,16 @@ class Settings(BaseSettings):
     )
 
     host: str = "127.0.0.1"
-    port: int = Field(8765, ge=1, le=65535)
+    port: int = Field(default=8765, ge=1, le=65535)
     allow_remote: bool = False
     allowed_hosts: str = "localhost,127.0.0.1,::1"
 
-    max_model_mb: int = Field(512, ge=1, le=2048)
-    max_input_mb: int = Field(256, ge=1)
-    max_memory_mb: int = Field(8192, ge=256)
-    max_run_seconds: int = Field(900, ge=1)
-    check_timeout_seconds: int = Field(120, ge=1)
-    max_queued_runs: int = Field(50, ge=1)
+    max_model_mb: int = Field(default=512, ge=1, le=2048)
+    max_input_mb: int = Field(default=256, ge=1)
+    max_memory_mb: int = Field(default=8192, ge=256)
+    max_run_seconds: int = Field(default=900, ge=1)
+    check_timeout_seconds: int = Field(default=120, ge=1)
+    max_queued_runs: int = Field(default=50, ge=1)
 
     @property
     def database(self) -> Path:
