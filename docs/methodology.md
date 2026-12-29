@@ -15,21 +15,28 @@ All four use `time.perf_counter_ns`.
 
 Each round starts a new process and repeats these steps:
 
-1. Create up to 8 different input batches from the seed and encode them.
+1. Create up to 8 different input batches from the seed.
 2. Load the model.
 3. Run the warm-up inferences. The first one is timed on its own.
-4. Run the measured inferences. Python's garbage collector is paused.
+4. **Inference stage:** measure the calls into the runtime and nothing else.
+5. **End-to-end stage:** repeat the same number of requests, now with decoding and encoding.
+
+The two stages are separate on purpose. Decoding and encoding hold Python's global lock. In one loop with several clients they would slow down the inferences they are measured with. An early version did that, and reported 3,900 items/s for a small network with 8 clients where plain calls into the runtime reached 16,800.
+
+Python's garbage collector is paused during both stages.
 
 Rounds repeat this because results differ more between process launches than within one: memory layout, thread placement and CPU frequency change. Three rounds are the default. Use five or more to compare small differences.
 
 **Concurrency** is a closed loop: every client sends its next request when the last one is answered. All clients share one session, as in a real service. This shows the capacity at a given number of clients. It does not show latency under a fixed arrival rate, where requests would also wait in a queue.
 
-**Throughput** is the number of successful items divided by the time from the first start to the last end.
+**Throughput** is the number of successful items divided by the time from the first start to the last end. Each stage has its own. The value for inference is what the runtime can do, and the one for end to end is what a Python service with this encoding could deliver.
+
+**Items** are inferences times the batch size. A model with a fixed input counts one item per inference unless you enter the size of its first axis, because the file does not say whether `[3, 224, 224]` is one image or three of something.
 
 ## Statistics
 
 - Percentiles are computed over the samples of all rounds together, with linear interpolation. Averaging the percentiles of rounds would give a value that no inference had.
-- Failed inferences count in the error rate and are left out of latency.
+- Failed inferences count in the error rate, over both stages, and are left out of latency.
 - p95 with fewer than 20 samples and p99 with fewer than 100 get a note, because one or two samples decide them.
 - *Drift* compares the median of the last third of a round with the first third. More than 10% gets a note. The usual reasons are too little warm-up, thermal throttling, or other programs.
 
@@ -40,7 +47,7 @@ Two runs get a verdict only if they did the same work on the same machine:
 | Must match | Because |
 |---|---|
 | Batch size, clients, dynamic dimensions | They define the work |
-| Input data (SHA-256 of all batches) | Some models depend on the values. A version that takes another input type gets a note instead |
+| Input data (SHA-256 of all batches, without names) | Some models depend on the values. A version that takes another input type gets a note instead |
 | Machine: CPU, cores, limits, memory, GPU, container | Numbers from two machines do not show a regression |
 
 Otherwise the values are shown side by side without a verdict. If more than one thing changed, for example model and backend, the comparison says so.
@@ -54,7 +61,9 @@ A metric counts as worse when both are true:
 1. The change is larger than the limit. Defaults: p50 +10%, p95 +20%, throughput −10%. A limit for peak memory is optional.
 2. The rounds agree: every round of the candidate is worse than every round of the baseline.
 
-If only the first is true, the result is *inconclusive* and more rounds are needed. If all rounds were random draws from the same distribution, three against three would separate this way in 1 of 20 cases, and five against five in 1 of 252. The limit comes on top of that.
+If only the first is true, the result is *inconclusive* and more rounds are needed.
+
+How often would pure chance satisfy the second rule? If all rounds were draws from the same distribution, three against three would separate this way in 1 of 20 cases per metric, and five against five in 1 of 252. The verdict looks at three metrics, so with three rounds chance alone is not that rare. The limit filters most of it. For decisions that matter use five rounds, which is the default of `gate`.
 
 A higher error rate is always a regression.
 
@@ -62,8 +71,9 @@ The comparison covers speed and memory. A quantized model can be faster and wors
 
 ## Limits of the numbers
 
+- **Very small models** are partly a measurement of the Python interface of the runtime. On the test machine a call that adds one number to itself takes 0.003 ms with one client and 0.005 ms with four. The loop of EdgeGauge itself adds less than 0.0001 ms to a measured time.
 - **Input values are random.** Models whose work depends on the content, such as detectors with a variable number of boxes, need realistic data.
-- **CPU load** is process time divided by wall time during the measurement. A value above the physical core count means that hardware threads are used.
+- **CPU load** is process time divided by wall time during the inference stage. A value above the physical core count means that hardware threads are used.
 - **GPU load and memory** come from NVML and cover the whole device, including other programs. The load is a sample every 0.1 s, so it is rough for short runs.
 - **Memory** is resident memory of the worker, which includes Python and the runtime. The value before loading is listed for that reason.
 - **The operating system stays noisy.** EdgeGauge does not pin threads, fix the CPU frequency or change priorities. It records the CPU governor where Linux shows it.

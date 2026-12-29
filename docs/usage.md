@@ -16,7 +16,7 @@ $ edgegauge runs export RUN -o result.json        # or .csv for the raw samples
 
 `edgegauge COMMAND --help` lists all options. Most commands accept `--json`.
 
-A model whose first axis is dynamic can be measured with any batch size. Other dynamic dimensions need `--dim`. Integer inputs get the values 0 and 1 unless `--input-range` says otherwise, since larger ids may not exist in the model.
+A model whose first axis is dynamic can be measured with any batch size. For a fixed input, the batch size only says how many items one inference counts as: 1, or the size of the first axis. Other dynamic dimensions need `--dim`. Integer inputs get the values 0 and 1 unless `--input-range` says otherwise, since larger ids may not exist in the model.
 
 ### Repeat a result
 
@@ -65,7 +65,8 @@ The base path is `/api/v1`. [`openapi.json`](openapi.json) describes every field
 | `GET /runs`, `GET /runs/{id}` | List (filter with `model_id`, `status`) or read, with progress while it runs |
 | `POST /runs/{id}/cancel`, `POST /runs/{id}/rerun` | Stop, or measure again |
 | `DELETE /runs/{id}` | Delete a finished run |
-| `GET /runs/{id}/samples.csv` | Every measured inference |
+| `GET /runs/{id}/samples.csv` | Every measured inference and end-to-end request |
+| `GET /runs/{id}/chart` | The same data prepared for drawing |
 | `GET /runs/{id}/export.json` | Settings, environment, summary and samples in one file |
 | `GET /runs/export.csv` | One line per run |
 | `GET /compare?baseline=…&candidate=…` | Up to 10 candidates. Limits: `p50_pct`, `p95_pct`, `throughput_pct`, `memory_pct` |

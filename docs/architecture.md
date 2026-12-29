@@ -35,7 +35,7 @@ The server process never imports ONNX Runtime. Only workers do.
 |---|---|
 | `models` | Name and version (unique together), SHA-256, size, inputs, outputs, operators, chosen dimensions, result of the check on each backend |
 | `runs` | Status, complete settings, environment, digest of the input data, summary, resource timeline, error, link to the run it repeats |
-| `samples` | One row per measured inference: round, sequence number, client, start, inference time, end-to-end time, success |
+| `samples` | One row per measured call: stage (inference or end to end), round, sequence number, client, start, duration, success |
 
 Models with the same content share one file. Settings and summaries are stored as JSON, because they are read and written as a whole.
 
@@ -55,7 +55,7 @@ stateDiagram-v2
 ```
 
 - **The database is the queue.** A run is claimed with one `UPDATE … WHERE status = 'queued'`, so the server and a command line can work on the same data directory and each run is executed once.
-- **One benchmark at a time.** A lock file per user account covers all data directories. Checking a new model takes the same lock, because loading a model would disturb a measurement.
+- **One benchmark at a time.** A lock file per user account covers all data directories. Checking a new model and looking for backends take the same lock, because both would disturb a measurement.
 - **Restarts are safe.** Whoever holds the lock knows that nothing else is running, so a run still marked as running belongs to a dead process and is closed as `interrupted`. Waiting runs stay in the queue.
 - **No duplicates.** Submitting settings that are already waiting or running returns the existing run (409). Measuring again after it has finished is allowed.
 - **No partial results.** A cancelled or failed run keeps its reason and no numbers.
@@ -93,11 +93,11 @@ EdgeGauge is a tool for one person on one machine and has no login. Models are t
 |---|---|
 | A model refers to other files | Every tensor in the file is checked, in any nesting. External data is refused |
 | A model needs native code | Only operators built into ONNX Runtime are accepted. No custom operator library is ever loaded |
-| A model hangs, crashes or uses too much memory | Separate process with a time limit, a memory limit and a kernel limit as backstop on Linux |
+| A model hangs, crashes or uses too much memory | Separate process with a time limit and a memory limit. On Linux the kernel enforces a second memory limit |
 | Oversized upload | Counted while it arrives, not only from the declared length |
 | Another website calls the local server | `Origin`, `Sec-Fetch-Site` and `Host` are checked, which also covers DNS rebinding |
 | Accidental exposure | Refuses to listen beyond the local machine without an explicit setting. Compose publishes on 127.0.0.1 |
 | Secrets in the environment | Workers get a short list of variables only |
-| Text from a model file | Shown as text, under a strict content security policy. Quoted in copied commands |
+| Text from a model file | Shown as text, under a strict content security policy. Names with special characters never get into a command to copy |
 
 The container also runs as a normal user with a read-only file system and without capabilities. This limits the damage of a bug in ONNX Runtime's native code. It does not make the parser itself safe, so use the container for files from strangers.
