@@ -1,0 +1,54 @@
+"""Runtime settings, read from EDGEGAUGE_* environment variables or a local .env file."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from platformdirs import user_cache_path, user_data_path
+from pydantic import Field
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+MIB = 1024 * 1024
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_prefix="EDGEGAUGE_", env_file=".env", extra="ignore")
+
+    data_dir: Path = Field(default_factory=lambda: user_data_path("edgegauge", appauthor=False))
+    # One lock per user account, not per data directory: two benchmarks on one machine
+    # disturb each other no matter where their results are stored.
+    lock_file: Path = Field(
+        default_factory=lambda: user_cache_path("edgegauge", appauthor=False) / "execution.lock"
+    )
+
+    host: str = "127.0.0.1"
+    port: int = Field(8765, ge=1, le=65535)
+    allow_remote: bool = False
+    allowed_hosts: str = "localhost,127.0.0.1,::1"
+
+    max_model_mb: int = Field(512, ge=1, le=2048)
+    max_input_mb: int = Field(256, ge=1)
+    max_memory_mb: int = Field(8192, ge=256)
+    max_run_seconds: int = Field(900, ge=1)
+    check_timeout_seconds: int = Field(120, ge=1)
+    max_queued_runs: int = Field(50, ge=1)
+
+    @property
+    def database(self) -> Path:
+        return self.data_dir / "edgegauge.db"
+
+    @property
+    def models_dir(self) -> Path:
+        return self.data_dir / "models"
+
+    @property
+    def allowed_host_set(self) -> frozenset[str]:
+        return frozenset(h.strip().lower() for h in self.allowed_hosts.split(",") if h.strip())
+
+    @property
+    def is_loopback(self) -> bool:
+        return self.host in {"127.0.0.1", "localhost", "::1"}
+
+    def prepare(self) -> None:
+        self.models_dir.mkdir(parents=True, exist_ok=True)
+        self.lock_file.parent.mkdir(parents=True, exist_ok=True)

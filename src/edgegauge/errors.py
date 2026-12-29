@@ -1,0 +1,30 @@
+"""Errors that are safe to show to a user."""
+
+from __future__ import annotations
+
+from typing import Any
+
+
+class EdgeGaugeError(Exception):
+    """An expected failure with a stable code, a readable message and an HTTP status."""
+
+    def __init__(
+        self,
+        code: str,
+        message: str,
+        *,
+        status: int = 400,
+        details: dict[str, Any] | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+        self.status = status
+        self.details = details or {}
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"code": self.code, "message": self.message, "details": self.details}
+
+
+def not_found(kind: str, ident: str) -> EdgeGaugeError:
+    return EdgeGaugeError("not_found", f"No {kind} matches '{ident}'.", status=404)
