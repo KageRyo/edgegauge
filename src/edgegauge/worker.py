@@ -293,6 +293,7 @@ def main() -> None:
             channel.write(json.dumps(event) + "\n")
             channel.flush()
 
+    emit({"event": "started", "pid": os.getpid()})
     task = json.loads(sys.stdin.readline())
     threading.Thread(target=_exit_with_parent, args=(sys.stdin,), daemon=True).start()
     _limit_memory(task.get("limit_mb"))

@@ -46,9 +46,9 @@ def slow(repeats=400, size=1000) -> ModelProto:
     return model(nodes, [value("x", FLOAT, shape)], [value("y", FLOAT, shape)], [constant])
 
 
-def hungry(gigabytes=64) -> ModelProto:
-    """Asks for far more memory than any limit allows."""
-    count = numpy_helper.from_array(np.array([gigabytes * 2**28], dtype=np.int64), "count")
+def hungry(gigabytes) -> ModelProto:
+    """Fills this much memory during one inference."""
+    count = numpy_helper.from_array(np.array([int(gigabytes * 2**28)], dtype=np.int64), "count")
     nodes = [
         helper.make_node("ConstantOfShape", ["count"], ["big"]),
         helper.make_node("ReduceSum", ["big"], ["sum"], keepdims=0),

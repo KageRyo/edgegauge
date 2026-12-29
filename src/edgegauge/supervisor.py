@@ -101,7 +101,7 @@ def _supervise(
         process.stdin.write(json.dumps(payload) + "\n")
         process.stdin.flush()
 
-    watch = _Watch(process.pid, monitor)
+    watch = _Watch(monitor)
     started = time.monotonic()
     next_cancel_check = started
     while True:
@@ -117,6 +117,9 @@ def _supervise(
                 return event["result"], watch.report(event["result"])
             if event["event"] == "error":
                 raise EdgeGaugeError(event["code"], event["message"], details=event.get("details"))
+            if event["event"] == "started":
+                watch.attach(event["pid"])
+                continue
             if event["event"] == "phase":
                 watch.phase = event["phase"]
             if on_event:
@@ -164,7 +167,7 @@ def _read_log(stream: IO[str], log: deque[str]) -> None:
 class _Watch:
     """Samples memory, CPU and GPU from outside, so sampling does not slow the worker down."""
 
-    def __init__(self, pid: int, monitor: GpuMonitor | None) -> None:
+    def __init__(self, monitor: GpuMonitor | None) -> None:
         self.phase = "starting"
         self._monitor = monitor
         self._gpu_before = monitor.memory_used_mb() if monitor else None
@@ -172,12 +175,15 @@ class _Watch:
         self._last = 0.0
         self._peak_mb = 0.0
         self._points: list[dict[str, Any]] = []
-        self._process: psutil.Process | None
-        try:
-            self._process = psutil.Process(pid)
-            self._process.cpu_percent()
-        except psutil.Error:
-            self._process = None
+        self._process: psutil.Process | None = None
+
+    def attach(self, pid: int) -> None:
+        """Start watching. The worker reports its own process id, because on Windows the process
+        we started is only a launcher, and the interpreter with the model is its child."""
+        if self._process is None:
+            with contextlib.suppress(psutil.Error):
+                self._process = psutil.Process(pid)
+                self._process.cpu_percent()
 
     def sample(self, now: float) -> float:
         """Record one point and return the current resident memory in MB."""

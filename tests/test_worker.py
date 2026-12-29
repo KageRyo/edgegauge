@@ -1,5 +1,6 @@
 """Real worker processes: what they measure, and what happens when they misbehave."""
 
+import sys
 import threading
 import time
 
@@ -85,11 +86,18 @@ def test_phases_arrive_in_order(start):
     assert [p for p in phases if p] == ["preparing", "loading", "warmup", "measuring", "finishing"]
 
 
-def test_memory_use_is_limited(start):
+def test_memory_use_is_watched(start):
     with pytest.raises(EdgeGaugeError) as caught:
-        start(b.hungry(), memory_mb=512, task="check")
-    assert caught.value.code in {"memory_limit", "inference_failed", "worker_crashed"}
+        start(b.hungry(1.5), memory_mb=512, task="check")
+    assert caught.value.code == "memory_limit"
     assert not children()
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="only Linux has this second barrier")
+def test_the_kernel_refuses_memory_that_grows_faster_than_it_is_watched(start):
+    with pytest.raises(EdgeGaugeError) as caught:
+        start(b.hungry(16), memory_mb=512, task="check")
+    assert caught.value.code == "inference_failed"
 
 
 def test_a_run_that_takes_too_long_is_stopped(start):
