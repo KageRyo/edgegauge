@@ -49,40 +49,53 @@
         "summary": "Environment",
         "description": "Hardware, runtime versions, usable backends, and limits. Detected once at startup.",
         "operationId": "environment_api_v1_environment_get",
-        "parameters": [
-          {
-            "name": "refresh",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "boolean",
-              "default": false,
-              "title": "Refresh"
-            }
-          }
-        ],
         "responses": {
           "200": {
             "description": "Successful Response",
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object",
                   "additionalProperties": true,
+                  "type": "object",
                   "title": "Response Environment Api V1 Environment Get"
                 }
               }
             }
           },
           "4XX": {
+            "description": "Client Error",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorResponse"
                 }
               }
-            },
-            "description": "Client Error"
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/environment/refresh": {
+      "post": {
+        "tags": [
+          "system"
+        ],
+        "summary": "Refresh Environment",
+        "description": "Look for backends again, for example after a driver was installed.",
+        "operationId": "refresh_environment_api_v1_environment_refresh_post",
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "4XX": {
+            "description": "Client Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
           }
         }
       }

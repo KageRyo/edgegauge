@@ -28,7 +28,7 @@ def test_cuda_run_uses_the_device(cuda_compiled_in, service, register, fast_conf
     status, _ = run_worker(PROBE, timeout=60, memory_mb=4096, gpu=True)
     if not status["available"]:
         pytest.skip(status["reason"])
-    service.environment(refresh=True)
+    service.refresh_environment()
     model = register(b.slow(repeats=20))
     assert model.check_for("cuda").placement.get("CUDA", 0) >= 20
     run = service.submit(model.id, fast_config(backend="cuda", iterations=200))

@@ -111,6 +111,18 @@ def test_problems_have_a_code_and_a_message(client):
     assert error(start(client, unknown=1)) == (422, "invalid_request")
 
 
+def test_numbers_that_json_cannot_store_do_not_break_the_run_list(client):
+    upload(client, input_ranges="{}")
+    body = '{"model": "net", "config": {"input_ranges": {"x": [0, 1e999]}}}'
+    kind = {"content-type": "application/json"}
+    assert error(client.post("/api/v1/runs", content=body, headers=kind)) == (
+        422,
+        "invalid_request",
+    )
+    assert error(upload(client, version="2", input_ranges='{"x": [0, 1e999]}'))[0] == 422
+    assert client.get("/api/v1/runs").status_code == 200
+
+
 def test_other_websites_cannot_use_the_api(client):
     evil = {"origin": "http://evil.example"}
     assert error(client.post("/api/v1/runs/x/cancel", headers=evil)) == (403, "cross_origin")
@@ -120,7 +132,10 @@ def test_other_websites_cannot_use_the_api(client):
         403,
         "cross_origin",
     )
-    own = {"origin": "http://localhost"}
+    # Reading is refused as well when the browser says that another site asks.
+    elsewhere = {"sec-fetch-site": "same-site"}
+    assert error(client.get("/api/v1/runs", headers=elsewhere)) == (403, "cross_origin")
+    own = {"origin": "http://localhost", "sec-fetch-site": "same-origin"}
     assert error(client.post("/api/v1/runs/x/cancel", headers=own)) == (404, "not_found")
     # DNS rebinding: the attacker's own name points to 127.0.0.1.
     assert error(client.get("/api/v1/runs", headers={"host": "evil.example"})) == (

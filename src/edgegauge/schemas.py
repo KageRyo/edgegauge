@@ -5,14 +5,22 @@ from __future__ import annotations
 from enum import StrEnum
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    FiniteFloat,
+    field_validator,
+    model_validator,
+)
 
 NAME_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
 MAX_TOTAL_SAMPLES = 200_000
 
 Label = Annotated[str, Field(pattern=NAME_PATTERN)]
 Dims = dict[str, Annotated[int, Field(ge=1, le=1_000_000)]]
-Ranges = dict[str, tuple[float, float]]
+# JSON has no infinity: such a value would be stored as null and could not be read again.
+Ranges = dict[str, tuple[FiniteFloat, FiniteFloat]]
 
 
 class RunStatus(StrEnum):

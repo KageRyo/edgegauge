@@ -82,4 +82,5 @@ def test_ranges_are_checked_against_the_input():
     assert code(inputs.check_ranges, TEXT, {"other": (0, 1)}) == "unknown_input"
     assert code(inputs.check_ranges, FIXED, {"x": (0, 300)}) == "invalid_range"
     assert code(inputs.check_ranges, FIXED, {"x": (0.5, 3)}) == "invalid_range"
+    assert code(inputs.check_ranges, IMAGE, {"image": (0, 1e300)}) == "invalid_range"
     inputs.check_ranges(FIXED, {"x": (0, 256)})

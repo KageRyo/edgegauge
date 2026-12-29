@@ -111,6 +111,10 @@ def check_ranges(inputs: list[TensorSpec], ranges: Ranges) -> None:
                     f"The range for '{name}' must be whole numbers that fit {dtype.name}.",
                     status=422,
                 )
+        elif dtype.kind == "f" and max(abs(low), abs(high)) > float(np.finfo(dtype).max):
+            raise EdgeGaugeError(
+                "invalid_range", f"The range for '{name}' does not fit {dtype.name}.", status=422
+            )
 
 
 def make_batch(

@@ -7,7 +7,7 @@ import { MachineFacts } from "./run.js";
 export function MachinePage() {
   const { data, error, reload } = useResource("/environment");
   const [refresh, { busy, error: failure }] = useAction(async () => {
-    await request("GET", "/environment?refresh=true");
+    await request("POST", "/environment/refresh");
     await reload();
   });
   if (!data)

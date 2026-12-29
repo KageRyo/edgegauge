@@ -126,11 +126,11 @@ def _routes(service: Service, executor: Executor) -> APIRouter:
         return {"status": "ok", "version": __version__}
 
     @router.get("/environment", tags=["system"])
-    def environment(refresh: bool = False) -> dict[str, Any]:
+    def environment() -> dict[str, Any]:
         """Hardware, runtime versions, usable backends, and limits. Detected once at startup."""
         settings = service.settings
         return {
-            **service.environment(refresh=refresh),
+            **service.environment(),
             "limits": {
                 "max_model_mb": settings.max_model_mb,
                 "max_input_mb": settings.max_input_mb,
@@ -139,6 +139,11 @@ def _routes(service: Service, executor: Executor) -> APIRouter:
                 "max_queued_runs": settings.max_queued_runs,
             },
         }
+
+    @router.post("/environment/refresh", tags=["system"], status_code=204)
+    def refresh_environment() -> None:
+        """Look for backends again, for example after a driver was installed."""
+        service.refresh_environment()
 
     @router.get("/models", tags=["models"])
     def list_models() -> list[ModelRecord]:

@@ -65,14 +65,21 @@ class Service:
 
     # Environment
 
-    def environment(self, *, refresh: bool = False) -> dict[str, Any]:
+    def environment(self) -> dict[str, Any]:
+        """Describe this machine. Detected on first use and then remembered."""
         with self._environment_guard:
-            if self._environment is None or refresh:
+            if self._environment is None:
                 self._environment = environment.capture(
                     timeout=self.settings.check_timeout_seconds,
                     memory_mb=self.settings.max_memory_mb,
                 )
             return self._environment
+
+    def refresh_environment(self) -> dict[str, Any]:
+        """Detect everything again. Loads the runtimes, so it must not overlap a benchmark."""
+        with self.exclusive(timeout=2):
+            self._environment = None
+            return self.environment()
 
     def available_backends(self) -> list[str]:
         return [b["id"] for b in self.environment()["backends"] if b["available"]]
@@ -85,8 +92,8 @@ class Service:
         except Timeout as error:
             raise EdgeGaugeError(
                 "benchmark_running",
-                "A benchmark is running. Checking a model now would disturb its timing, "
-                "so try again when it has finished.",
+                "A benchmark is running. This would disturb its timing, so try again when it "
+                "has finished.",
                 status=409,
             ) from error
         try:

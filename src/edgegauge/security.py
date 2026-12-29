@@ -17,7 +17,8 @@ HEADERS = [
     (
         b"content-security-policy",
         b"default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
-        b"connect-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+        b"connect-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'; "
+        b"frame-ancestors 'none'",
     ),
     (b"x-content-type-options", b"nosniff"),
     (b"referrer-policy", b"no-referrer"),
@@ -50,7 +51,11 @@ class LocalGuard:
                 f"Host '{host}' is not allowed. Add it to EDGEGAUGE_ALLOWED_HOSTS if you trust it.",
             )
             return
-        if scope["method"] not in SAFE_METHODS and not _same_origin(headers):
+        is_api = scope["path"].startswith("/api/")
+        changes_something = scope["method"] not in SAFE_METHODS
+        if (is_api and _from_other_site(headers)) or (
+            changes_something and not _same_origin(headers)
+        ):
             await _refuse(
                 send, 403, "cross_origin", "Requests from other websites are not accepted."
             )
@@ -97,12 +102,15 @@ def hostname(host_header: str) -> str:
         return ""
 
 
+def _from_other_site(headers: dict[str, str]) -> bool:
+    """Current browsers say where a request comes from. Tools such as curl send nothing."""
+    return headers.get("sec-fetch-site", "none") not in {"same-origin", "none"}
+
+
 def _same_origin(headers: dict[str, str]) -> bool:
-    """Browsers always send Origin with a cross-site POST. Tools such as curl send nothing."""
+    """Browsers always send Origin with a POST from another site."""
     origin = headers.get("origin")
-    if origin is None:
-        return headers.get("sec-fetch-site", "same-origin") in {"same-origin", "none"}
-    return urlsplit(origin).netloc.lower() == headers.get("host", "").lower()
+    return origin is None or urlsplit(origin).netloc.lower() == headers.get("host", "").lower()
 
 
 async def _refuse(send: Send, status: int, code: str, message: str) -> None:
