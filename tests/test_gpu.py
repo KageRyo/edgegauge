@@ -3,6 +3,7 @@
 import builders as b
 import pytest
 
+from edgegauge.gpu import GpuMonitor, _first_cuda_device
 from edgegauge.schemas import RunStatus
 from edgegauge.supervisor import run_worker
 
@@ -21,6 +22,21 @@ def test_silent_fallback_to_the_cpu_counts_as_unavailable(cuda_compiled_in, monk
     status, _ = run_worker(PROBE, timeout=60, memory_mb=4096, gpu=True)
     assert status["available"] is False
     assert "fell back to CPUExecutionProvider" in status["reason"]
+
+
+def test_readings_follow_the_device_that_cuda_sees(monkeypatch):
+    class Nvml:
+        nvmlDeviceGetHandleByIndex = staticmethod(lambda index: index)
+        nvmlDeviceGetHandleByUUID = staticmethod(lambda uuid: uuid)
+
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
+    assert _first_cuda_device(Nvml) == 0
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "2,0")
+    assert _first_cuda_device(Nvml) == 2
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "GPU-abc")
+    assert _first_cuda_device(Nvml) == "GPU-abc"
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "-1")
+    assert not GpuMonitor().available
 
 
 @pytest.mark.gpu

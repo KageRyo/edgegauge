@@ -49,19 +49,19 @@ CREATE INDEX runs_by_status ON runs (status, created_at);
 CREATE INDEX runs_by_model ON runs (model_id, created_at);
 CREATE TABLE samples (
     run_id TEXT NOT NULL REFERENCES runs (id) ON DELETE CASCADE,
+    stage TEXT NOT NULL CHECK (stage IN ('inference', 'end_to_end')),
     round INTEGER NOT NULL,
     seq INTEGER NOT NULL,
     client INTEGER NOT NULL,
     start_ns INTEGER NOT NULL,
-    inference_ns INTEGER NOT NULL,
-    end_to_end_ns INTEGER NOT NULL,
+    duration_ns INTEGER NOT NULL,
     ok INTEGER NOT NULL,
-    PRIMARY KEY (run_id, round, seq)
+    PRIMARY KEY (run_id, stage, round, seq)
 ) WITHOUT ROWID;
 """
 
-SAMPLE_COLUMNS = ("round", "seq", "client", "start_ns", "inference_ns", "end_to_end_ns", "ok")
-SampleRow = tuple[int, int, int, int, int, int, int]
+SAMPLE_COLUMNS = ("stage", "round", "seq", "client", "start_ns", "duration_ns", "ok")
+SampleRow = tuple[str, int, int, int, int, int, int]
 
 _RUN_QUERY = """
 SELECT r.*, m.name AS model_name, m.version AS model_version, m.sha256 AS model_sha256
@@ -306,6 +306,11 @@ class Store:
                 (status, code, message, now(), run_id),
             )
 
+    def has_running(self) -> bool:
+        with self._connect() as db:
+            query = "SELECT EXISTS (SELECT 1 FROM runs WHERE status = 'running')"
+            return bool(db.execute(query).fetchone()[0])
+
     def fail_stale_runs(self) -> int:
         """Close runs left behind by a process that died.
 
@@ -365,7 +370,7 @@ class Store:
                 tuple(row)
                 for row in db.execute(
                     f"SELECT {', '.join(SAMPLE_COLUMNS)} FROM samples "  # noqa: S608
-                    "WHERE run_id = ? ORDER BY round, seq",
+                    "WHERE run_id = ? ORDER BY stage DESC, round, seq",
                     (run_id,),
                 )
             ]

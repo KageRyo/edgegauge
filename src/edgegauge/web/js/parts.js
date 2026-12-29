@@ -143,10 +143,10 @@ export function RunForm({ model, environment }) {
     return null;
   };
   const usable = environment.backends.filter((b) => !problem(b));
-  const fixedBatch = fixedBatchSize(model);
+  const sizes = fixedSizes(model);
   const [values, setValues] = useState({
     backend: usable[0]?.id ?? "cpu",
-    batch_size: fixedBatch ?? 1,
+    batch_size: 1,
     concurrency: 1,
     warmup: 50,
     iterations: 200,
@@ -211,8 +211,12 @@ export function RunForm({ model, environment }) {
         ${numeric(
           "batch_size",
           "Batch size",
-          fixedBatch ? `This model is fixed to ${fixedBatch}.` : "Items per inference",
-          { min: 1, max: 4096, readonly: Boolean(fixedBatch) },
+          sizes === null
+            ? "Items per inference"
+            : sizes.length > 1
+              ? `The input size is fixed. Enter ${sizes.join(" or ")}, the items in one input.`
+              : "The input size of this model is fixed.",
+          { min: 1, max: 4096, readonly: sizes?.length === 1 },
         )}
         ${numeric("concurrency", "Clients", "Requests in flight at once", { min: 1, max: 64 })}
         ${numeric("iterations", "Iterations", "Measured, per round", { min: 1, max: 100000 })}
@@ -238,7 +242,8 @@ export function RunForm({ model, environment }) {
   `;
 }
 
-function fixedBatchSize(model) {
+/** Possible batch sizes of a model with a fixed input size, or null if it is dynamic. */
+function fixedSizes(model) {
   if (model.inputs.some((i) => typeof i.shape[0] === "string")) return null;
-  return model.inputs.find((i) => i.shape.length)?.shape[0] ?? 1;
+  return [...new Set([1, model.inputs[0].shape[0] ?? 1])];
 }

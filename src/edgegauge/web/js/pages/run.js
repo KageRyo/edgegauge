@@ -65,7 +65,8 @@ const PHASES = {
   preparing: "Creating the input data",
   loading: "Loading the model",
   warmup: "Warming up",
-  measuring: "Measuring",
+  measuring: "Measuring inference",
+  end_to_end: "Measuring end to end",
   finishing: "Collecting the samples",
 };
 
@@ -96,13 +97,13 @@ function Results({ run }) {
   const s = run.summary;
   const { inference, end_to_end: total } = s.latency_ms;
   const { cpu, memory, gpu } = s.resources;
-  const domain = rulerDomain([run]);
+  const domain = rulerDomain([run], total ? [total.p50, total.p99] : []);
   return html`
     ${s.warnings.length > 0 &&
     html`<${Notice} kind="warning">${s.warnings.map((w) => html`<p>${w.message}</p>`)}<//>`}
     ${s.errors.count > 0 &&
     html`<${Notice} kind="error">
-      <b>${s.errors.count} of ${plural(s.samples, "inference")} failed (${percent(s.errors.rate * 100, 1)}).</b>
+      <b>${s.errors.count} of ${plural(s.errors.total, "inference")} failed (${percent(s.errors.rate * 100, 1)}).</b>
       ${" "}Latency covers the successful ones only. ${s.errors.messages[0]}
     <//>`}
 
@@ -117,18 +118,24 @@ function Results({ run }) {
               <th class="num">p99</th>
               <th class="num">Mean</th>
               <th class="num">Slowest</th>
+              <th class="num">Items/s</th>
               <th><${RulerScale} domain=${domain} /></th>
             </tr>
           </thead>
           <tbody>
             ${[
-              ["Inference", "The call into the runtime", inference],
-              ["End to end", "Plus decoding the request and encoding the answer", total],
+              ["Inference", "The call into the runtime", inference, s.throughput.items_per_second],
+              [
+                "End to end",
+                "Plus decoding the request and encoding the answer",
+                total,
+                s.throughput.end_to_end_items_per_second,
+              ],
             ].map(
-              ([label, note, l]) => html`<tr>
+              ([label, note, l, speed]) => html`<tr>
                 <td><b>${label}</b><div class="small quiet">${note}</div></td>
-                ${[l.p50, l.p95, l.p99, l.mean, l.max].map((v) => html`<td class="num">${number(v)}</td>`)}
-                <td><${Ruler} latency=${l} domain=${domain} /></td>
+                ${[l?.p50, l?.p95, l?.p99, l?.mean, l?.max, speed].map((v) => html`<td class="num">${number(v)}</td>`)}
+                <td>${l && html`<${Ruler} latency=${l} domain=${domain} />`}</td>
               </tr>`,
             )}
           </tbody>
@@ -136,16 +143,12 @@ function Results({ run }) {
       </div>
       <dl class="figures">
         <${Figure}
-          label="Throughput"
-          value=${html`${number(s.throughput.items_per_second)} <small>items/s</small>`}
-        />
-        <${Figure}
           label="Model load"
           value=${ms(s.load_ms.median)}
           note=${`${number(s.load_ms.min)} to ${number(s.load_ms.max)} ms`}
         />
-        <${Figure} label="First inference" value=${ms(s.first_inference_ms.median)} note="Before warm-up" />
-        <${Figure} label="Errors" value=${percent(s.errors.rate * 100, s.errors.count ? 1 : 0)} note=${`${s.errors.count} of ${number(s.samples)}`} />
+        <${Figure} label="First inference" value=${ms(s.first_inference_ms?.median)} note="Before warm-up" />
+        <${Figure} label="Errors" value=${percent(s.errors.rate * 100, s.errors.count ? 1 : 0)} note=${`${s.errors.count} of ${number(s.errors.total)}`} />
         <${Figure}
           label="CPU"
           value=${html`${number(cpu.cores_used)} <small>cores busy</small>`}
@@ -174,7 +177,7 @@ function Results({ run }) {
     html`
       <section class="panel stack-s">
         <h2>How latency is spread</h2>
-        <${Histogram} samples=${chart.samples} latency=${inference} />
+        <${Histogram} histogram=${chart.histogram} latency=${inference} />
       </section>
       <section class="panel stack-s">
         <h2>Latency over the run</h2>
@@ -238,8 +241,9 @@ function Setup({ run }) {
   const c = run.config;
   const e = run.environment;
   const [copied, setCopied] = useState(false);
+  const repeat = command(run) ?? `edgegauge runs rerun ${run.id}`;
   const copy = async () => {
-    await navigator.clipboard.writeText(command(run));
+    await navigator.clipboard.writeText(repeat);
     setCopied(true);
   };
   return html`
@@ -266,7 +270,7 @@ function Setup({ run }) {
       </section>`}
       <section class="stack-s" style=${{ gridColumn: "1 / -1" }}>
         <h2>Repeat this from the command line</h2>
-        <p><code>${command(run)}</code></p>
+        <p><code>${repeat}</code></p>
         <div><button onClick=${copy}>${copied ? "Copied" : "Copy command"}</button></div>
       </section>
     </div>

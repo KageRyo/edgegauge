@@ -163,10 +163,10 @@ export function Legend({ items }) {
 
 // The latency ruler: p50, p95 and p99 of a run on a log scale. Rows in one table share the scale.
 
-export function rulerDomain(runs) {
+export function rulerDomain(runs, extra = []) {
   const values = runs.flatMap((r) => {
     const l = r.summary?.latency_ms.inference;
-    return l ? [l.p50, l.p99] : [];
+    return l ? [l.p50, l.p99, ...extra] : [];
   });
   return values.length ? niceLog(Math.min(...values), Math.max(...values)) : null;
 }
@@ -229,19 +229,15 @@ export function Ruler({ latency, domain, color = SERIES[0] }) {
 
 // Charts of one run
 
-export function Histogram({ samples, latency }) {
-  const values = samples.filter((s) => s.ok).map((s) => s.inference_ms);
-  const top = Math.max(latency.p99 * 1.15, latency.p50 * 1.5);
-  const beyond = values.filter((v) => v > top).length;
+export function Histogram({ histogram, latency }) {
+  const { upper_ms: top, counts: all, beyond } = histogram;
   const draw = ({ width, height }) => {
     const x = linear([0, top], [0, width]);
-    const size = Math.max(6, Math.round(width / 90));
-    const count = Math.floor(width / size);
-    const bins = Array(count).fill(0);
-    for (const v of values) if (v <= top) bins[Math.min(count - 1, Math.floor((v / top) * count))]++;
-    const most = Math.max(...bins);
-    const y = linear([0, most], [height, 0]);
-    const step = width / count;
+    // Join neighbours on narrow screens, so that bars stay wide enough to see.
+    const join = width / all.length < 6 ? 2 : 1;
+    const bins = all.filter((_, i) => i % join === 0).map((n, i) => n + (join === 2 ? (all[i * 2 + 1] ?? 0) : 0));
+    const y = linear([0, Math.max(...bins)], [height, 0]);
+    const step = width / bins.length;
     // Percentile labels sit on separate lines, because p50 and p95 are often close together.
     const lines = ["p50", "p95", "p99"].map((key, i) => ({ key, at: x(latency[key]), line: i }));
     return {
@@ -265,14 +261,15 @@ export function Histogram({ samples, latency }) {
       `,
       hover: (px) => {
         const i = Math.floor(px / step);
-        if (i < 0 || i >= count) return null;
+        if (i < 0 || i >= bins.length) return null;
+        const range = [i, i + 1].map((n) => number((n / bins.length) * top));
         return {
           x: (i + 0.5) * step,
           y: y(bins[i]),
           marks: html`<rect x=${i * step} width=${step} height=${height} fill="var(--ink)" opacity="0.07" />`,
           lines: [
             { value: String(bins[i]), label: "inferences" },
-            { value: `${number((i / count) * top)}–${number(((i + 1) / count) * top)}`, label: "ms" },
+            { value: range.join("–"), label: "ms" },
           ],
         };
       },
@@ -284,7 +281,7 @@ export function Histogram({ samples, latency }) {
       margin=${{ top: 52, right: 76, bottom: 42, left: 4 }}
       label=${`Distribution of inference latency. Median ${ms(latency.p50)}, p99 ${ms(latency.p99)}.`}
       draw=${draw}
-      deps=${[samples]}
+      deps=${[histogram]}
     />
     ${beyond > 0 &&
     html`<p class="small quiet">

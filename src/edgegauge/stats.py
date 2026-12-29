@@ -11,6 +11,7 @@ PERCENTILES = (50, 95, 99)
 # Below these counts a percentile is decided by one or two samples.
 MIN_SAMPLES = {95: 20, 99: 100}
 DRIFT_LIMIT_PCT = 10.0
+STAGES = ("inference", "end_to_end")
 
 FloatArray = npt.NDArray[np.float64]
 
@@ -47,13 +48,11 @@ def drift_pct(values_ms: npt.ArrayLike) -> float | None:
     return (last - first) / first * 100 if first > 0 else None
 
 
-def spread(values: list[float]) -> dict[str, Any]:
-    return {
-        "median": float(np.median(values)),
-        "min": float(min(values)),
-        "max": float(max(values)),
-        "values": values,
-    }
+def spread(values: list[float | None]) -> dict[str, float] | None:
+    known = [v for v in values if v is not None]
+    if not known:
+        return None
+    return {"median": float(np.median(known)), "min": min(known), "max": max(known)}
 
 
 def summarize(rounds: list[dict[str, Any]], *, items_per_inference: int) -> dict[str, Any]:
@@ -62,61 +61,87 @@ def summarize(rounds: list[dict[str, Any]], *, items_per_inference: int) -> dict
     Each round is the dictionary produced by the worker, extended by the supervisor
     with a "resources" entry.
     """
-    inference: list[FloatArray] = []
-    end_to_end: list[FloatArray] = []
-    per_round: list[dict[str, Any]] = []
-    failed = total = 0
-    wall_seconds = 0.0
-    messages: list[str] = []
-
-    for index, item in enumerate(rounds):
-        ok = np.asarray(item["ok"], dtype=bool)
-        infer_ms = np.asarray(item["infer_ns"], dtype=np.float64)[ok] / 1e6
-        total_ms = np.asarray(item["e2e_ns"], dtype=np.float64)[ok] / 1e6
-        inference.append(infer_ms)
-        end_to_end.append(total_ms)
-        failed += int((~ok).sum())
-        total += int(ok.size)
-        wall = item["wall_ns"] / 1e9
-        wall_seconds += wall
-        messages.extend(m for m in item["errors"] if m not in messages)
-        latency = latency_summary(infer_ms)
-        e2e = latency_summary(total_ms)
-        per_round.append(
-            {
-                "round": index + 1,
-                "p50_ms": latency["p50"] if latency else None,
-                "p95_ms": latency["p95"] if latency else None,
-                "p99_ms": latency["p99"] if latency else None,
-                "e2e_p50_ms": e2e["p50"] if e2e else None,
-                "items_per_second": float(ok.sum()) * items_per_inference / wall,
-                "load_ms": item["load_ns"] / 1e6,
-                "first_inference_ms": item["first_ns"] / 1e6,
-                "wall_seconds": wall,
-                "drift_pct": drift_pct(infer_ms),
-                "resources": item["resources"],
-            }
-        )
-
-    succeeded = total - failed
+    stages = {name: _stage(rounds, name, items_per_inference) for name in STAGES}
+    per_round = [
+        {
+            "round": index + 1,
+            **stages["inference"]["rounds"][index],
+            "e2e_p50_ms": stages["end_to_end"]["rounds"][index]["p50_ms"],
+            "load_ms": item["load_ns"] / 1e6,
+            "first_inference_ms": item["first_ns"] / 1e6 if item["first_ns"] is not None else None,
+            "resources": item["resources"],
+        }
+        for index, item in enumerate(rounds)
+    ]
+    failed = sum(s["failed"] for s in stages.values())
+    total = sum(s["total"] for s in stages.values())
+    messages = list(dict.fromkeys(m for r in rounds for name in STAGES for m in r[name]["errors"]))
+    inference = stages["inference"]
     return {
-        "samples": total,
+        "samples": inference["total"],
         "items_per_inference": items_per_inference,
-        "latency_ms": {
-            "inference": latency_summary(np.concatenate(inference)),
-            "end_to_end": latency_summary(np.concatenate(end_to_end)),
-        },
+        "latency_ms": {name: s["latency"] for name, s in stages.items()},
         "load_ms": spread([r["load_ms"] for r in per_round]),
         "first_inference_ms": spread([r["first_inference_ms"] for r in per_round]),
         "throughput": {
-            "items_per_second": succeeded * items_per_inference / wall_seconds,
-            "inferences_per_second": succeeded / wall_seconds,
+            "items_per_second": inference["items_per_second"],
+            "end_to_end_items_per_second": stages["end_to_end"]["items_per_second"],
         },
-        "errors": {"count": failed, "rate": failed / total, "messages": messages[:5]},
+        "errors": {
+            "count": failed,
+            "total": total,
+            "rate": failed / total,
+            "messages": messages[:5],
+        },
         "resources": _combine_resources([r["resources"] for r in per_round]),
         "rounds": per_round,
-        "warnings": _warnings(per_round, succeeded),
+        "warnings": _warnings(per_round, inference["total"] - inference["failed"]),
     }
+
+
+def _stage(rounds: list[dict[str, Any]], name: str, items: int) -> dict[str, Any]:
+    pooled: list[FloatArray] = []
+    per_round = []
+    failed = total = 0
+    seconds = 0.0
+    for item in rounds:
+        stage = item[name]
+        ok = np.asarray(stage["ok"], dtype=bool)
+        values = np.asarray(stage["duration_ns"], dtype=np.float64)[ok] / 1e6
+        wall = stage["wall_ns"] / 1e9
+        latency = latency_summary(values) or {}
+        per_round.append(
+            {
+                "p50_ms": latency.get("p50"),
+                "p95_ms": latency.get("p95"),
+                "p99_ms": latency.get("p99"),
+                "items_per_second": values.size * items / wall,
+                "wall_seconds": wall,
+                "drift_pct": drift_pct(values),
+            }
+        )
+        pooled.append(values)
+        failed += int((~ok).sum())
+        total += int(ok.size)
+        seconds += wall
+    return {
+        "latency": latency_summary(np.concatenate(pooled)),
+        "items_per_second": (total - failed) * items / seconds,
+        "failed": failed,
+        "total": total,
+        "rounds": per_round,
+    }
+
+
+def histogram(values_ms: npt.ArrayLike, bins: int = 80) -> dict[str, Any] | None:
+    """Counts up to a little beyond p99. The rest is counted, so that a chart can say so."""
+    values: FloatArray = np.asarray(values_ms, dtype=np.float64)
+    if values.size == 0:
+        return None
+    p50, p99 = np.percentile(values, (50, 99))
+    upper = float(max(p99 * 1.15, p50 * 1.5))
+    counts, _ = np.histogram(values, bins=bins, range=(0, upper))
+    return {"upper_ms": upper, "counts": counts.tolist(), "beyond": int((values > upper).sum())}
 
 
 def _combine_resources(items: list[dict[str, Any]]) -> dict[str, Any]:

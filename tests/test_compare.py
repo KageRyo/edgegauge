@@ -101,6 +101,13 @@ def test_a_version_with_another_input_type_can_still_be_judged():
     assert any("different input types" in note for note in result["notes"])
 
 
+def test_a_renamed_dimension_does_not_matter_when_the_data_is_the_same():
+    result = compare(run(10, dims={"sequence": 8}), run(20, model="b", dims={"seq": 8}))
+    assert result["verdict"] == "regression"
+    other = run(20, model="b", dims={"sequence": 16}, digest="other")
+    assert compare(run(10, dims={"sequence": 8}), other)["verdict"] == "not_comparable"
+
+
 def test_two_changes_at_once_are_pointed_out():
     result = compare(run(10), run(5, model="b", backend="cuda"))
     assert [c["factor"] for c in result["changed"]] == ["model", "backend"]

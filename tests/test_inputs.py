@@ -41,7 +41,10 @@ def test_wrong_dimension_settings_are_refused():
     assert code(inputs.resolve_shapes, IMAGE, {"width": 3}, 1) == "unknown_dimension"
     assert code(inputs.resolve_shapes, IMAGE, {"N": 3}, 1) == "batch_dimension"
     assert code(inputs.resolve_shapes, FIXED, {}, 4) == "fixed_batch"
-    assert inputs.resolve_shapes(FIXED, {}, 2) == [(2, 5)]
+
+
+def test_a_fixed_input_keeps_its_shape_whatever_counts_as_an_item():
+    assert inputs.resolve_shapes(FIXED, {}, 1) == inputs.resolve_shapes(FIXED, {}, 2) == [(2, 5)]
 
 
 def test_same_seed_gives_the_same_bytes_and_another_seed_does_not():
@@ -82,5 +85,6 @@ def test_ranges_are_checked_against_the_input():
     assert code(inputs.check_ranges, TEXT, {"other": (0, 1)}) == "unknown_input"
     assert code(inputs.check_ranges, FIXED, {"x": (0, 300)}) == "invalid_range"
     assert code(inputs.check_ranges, FIXED, {"x": (0.5, 3)}) == "invalid_range"
+    assert code(inputs.check_ranges, FIXED, {"x": (5, 1)}) == "invalid_range"
     assert code(inputs.check_ranges, IMAGE, {"image": (0, 1e300)}) == "invalid_range"
     inputs.check_ranges(FIXED, {"x": (0, 256)})

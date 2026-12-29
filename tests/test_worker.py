@@ -5,9 +5,11 @@ import threading
 import time
 
 import builders as b
+import numpy as np
 import psutil
 import pytest
 
+from edgegauge import worker
 from edgegauge.errors import EdgeGaugeError
 from edgegauge.inspect_model import inspect_model
 from edgegauge.schemas import RunConfig
@@ -49,19 +51,82 @@ def children():
     return [p for p in psutil.Process().children() if p.status() != psutil.STATUS_ZOMBIE]
 
 
-def test_timings_are_consistent(start):
-    result, resources = start(b.linear(("batch", 64, 64)), iterations=200, concurrency=4)
-    assert len(result["infer_ns"]) == 200
-    assert all(result["ok"])
-    assert all(0 < i < e for i, e in zip(result["infer_ns"], result["e2e_ns"], strict=True))
-    ends = [s + e for s, e in zip(result["start_ns"], result["e2e_ns"], strict=True)]
-    assert min(result["start_ns"]) == 0
-    assert result["wall_ns"] == max(ends)
-    assert 0 < len(set(result["client"])) <= 4
-    # Four clients can overlap at most four times.
-    assert sum(result["e2e_ns"]) <= 4 * result["wall_ns"]
+class FakeBackend:
+    """Stands in for a runtime whose behaviour is known exactly."""
+
+    def __init__(self, seconds):
+        self.seconds = seconds
+        self.options = None
+        self.calls = 0
+        self.active = 0
+        self.most_active = 0
+        self.lock = threading.Lock()
+
+    def prepare(self):
+        pass
+
+    def load(self, model, *, threads, optimization):
+        self.options = (threads, optimization)
+        return self
+
+    def run(self, feeds):
+        with self.lock:
+            self.calls += 1
+            self.active += 1
+            self.most_active = max(self.most_active, self.active)
+        time.sleep(self.seconds)
+        with self.lock:
+            self.active -= 1
+        return [np.zeros(1, dtype=np.float32)]
+
+
+@pytest.fixture
+def fake_round(monkeypatch):
+    def run(seconds, **config):
+        backend = FakeBackend(seconds)
+        monkeypatch.setattr(worker, "get_backend", lambda _: backend)
+        spec = {"name": "x", "dtype": "float32", "shape": ["batch", 4]}
+        settings = RunConfig(rounds=1, **config).model_dump(mode="json")
+        task = {"path": "unused", "inputs": [spec], "config": settings}
+        return backend, worker.run_round(task, lambda event: None)
+
+    return run
+
+
+def test_warm_up_threads_and_optimization_are_applied(fake_round):
+    backend, _ = fake_round(
+        0, warmup=7, iterations=20, intra_op_threads=3, graph_optimization="basic"
+    )
+    assert backend.options == (3, "basic")
+    assert backend.calls == 7 + 20 + 20  # Warm-up, inference stage, end-to-end stage
+
+
+def test_clients_really_run_at_the_same_time(fake_round):
+    backend, result = fake_round(0.02, warmup=0, iterations=40, concurrency=4)
+    assert backend.most_active == 4
+    stage = result["inference"]
+    assert len(set(stage["client"])) == 4
+    assert min(stage["duration_ns"]) >= 19e6
+    # 40 requests of 20 ms by 4 clients take 200 ms, not 800.
+    assert 190e6 <= stage["wall_ns"] < 500e6
+    ends = [s + d for s, d in zip(stage["start_ns"], stage["duration_ns"], strict=True)]
+    assert (min(stage["start_ns"]), stage["wall_ns"]) == (0, max(ends))
+
+
+def test_decoding_and_encoding_only_count_end_to_end(fake_round, monkeypatch):
+    decode = worker._decode
+    monkeypatch.setattr(worker, "_decode", lambda p: time.sleep(0.02) or decode(p))
+    _, result = fake_round(0.002, warmup=1, iterations=10)
+    assert np.median(result["inference"]["duration_ns"]) < 10e6
+    assert min(result["end_to_end"]["duration_ns"]) >= 21e6
+
+
+def test_resources_of_a_real_round(start):
+    result, resources = start(b.slow(repeats=20), iterations=50, intra_op_threads=1)
     assert resources["memory"]["peak_mb"] >= resources["memory"]["before_load_mb"] > 0
-    assert resources["cpu"]["cores_used"] > 0
+    # One client with one thread cannot keep more than one core busy.
+    assert 0.5 < resources["cpu"]["cores_used"] < 1.3
+    assert all(result["inference"]["ok"])
 
 
 def test_same_settings_measure_the_same_input(start):
@@ -76,14 +141,19 @@ def test_failing_inferences_are_counted_and_do_not_stop_the_run(start):
     result, _ = start(
         b.tokens(), iterations=80, dims={"sequence": 1}, input_ranges={"ids": (0, 200)}
     )
-    assert 0 < result["ok"].count(False) < 80
-    assert "out of data bounds" in result["errors"][0]
+    stage = result["inference"]
+    assert 0 < stage["ok"].count(False) < 80
+    assert "out of data bounds" in stage["errors"][0]
+    assert min(stage["duration_ns"]) > 0
 
 
 def test_phases_arrive_in_order(start):
     phases = []
     start(b.linear(), on_event=lambda e: phases.append(e.get("phase")))
-    assert [p for p in phases if p] == ["preparing", "loading", "warmup", "measuring", "finishing"]
+    assert [p for p in phases if p] == [
+        *("preparing", "loading", "warmup"),
+        *("measuring", "end_to_end", "finishing"),
+    ]
 
 
 def test_memory_use_is_watched(start):

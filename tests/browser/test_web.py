@@ -129,7 +129,7 @@ def test_first_visit_to_comparison(page, files):
     with page.expect_download() as download:
         page.get_by_role("link", name="Full JSON").click()
     exported = json.loads(download.value.path().read_text())
-    assert len(exported["samples"]) == 120
+    assert len(exported["samples"]) == 240
 
     page.goto("/#/runs")
     boxes = page.get_by_role("checkbox")

@@ -1,11 +1,13 @@
 """Registration and execution with real worker processes."""
 
+import time
+
 import builders as b
 import pytest
 
 from edgegauge.errors import EdgeGaugeError
 from edgegauge.schemas import RunStatus, Thresholds
-from edgegauge.service import Service
+from edgegauge.service import Executor, Service
 
 
 def code(call, *args, **kwargs):
@@ -19,6 +21,19 @@ def test_registering_twice_is_safe_but_versions_are_fixed(service, register, set
     assert register(b.linear(scale=2.0)).id == first.id
     assert code(register, b.linear(scale=3.0)) == "version_exists"
     assert [p.name for p in settings.models_dir.iterdir()] == [f"{first.sha256}.onnx"]
+
+
+def test_other_dimensions_are_not_ignored_silently(register):
+    register(b.tokens(), dims={"sequence": 8})
+    assert code(register, b.tokens(), dims={"sequence": 256}) == "version_exists"
+    assert register(b.tokens()).dims == {"sequence": 8}
+
+
+def test_a_long_fixed_axis_is_not_a_batch(service, register, fast_config):
+    register(b.linear((16_000,)))
+    run = service.submit("model", fast_config())
+    service.execute()
+    assert service.store.get_run(run.id).summary["items_per_inference"] == 1
 
 
 @pytest.mark.parametrize("name", ["", "../up", "a b", "=1+1", "x" * 65])
@@ -48,10 +63,9 @@ def test_full_run(service, register, fast_config):
     summary = done.summary
     assert summary["samples"] == 40
     assert len(summary["rounds"]) == 2
-    speed = summary["throughput"]
-    assert speed["items_per_second"] == pytest.approx(4 * speed["inferences_per_second"])
     samples = service.store.samples(run.id)
-    assert [(s[0], s[1]) for s in samples] == [(r, i) for r in (1, 2) for i in range(20)]
+    expected = [(s, r, i) for s in ("inference", "end_to_end") for r in (1, 2) for i in range(20)]
+    assert [s[:3] for s in samples] == expected
     assert done.environment["runtime"]["onnxruntime"]
 
 
@@ -121,6 +135,49 @@ def test_one_benchmark_at_a_time(service, register, settings, cpu_environment, f
         assert code(other.exclusive(timeout=0.1).__enter__) == "benchmark_running"
     assert other.execute()
     assert service.store.get_run(run.id).status is RunStatus.COMPLETED
+
+
+def test_a_run_of_a_dead_process_does_not_block_new_ones(service, register, fast_config):
+    register(b.linear())
+    dead = service.submit("model", fast_config())
+    service.store.claim()  # Claimed, and then the process was killed.
+    again = service.submit("model", fast_config())
+    assert service.store.get_run(dead.id).error_code == "interrupted"
+    assert again.id != dead.id
+
+
+def test_the_server_closes_dead_runs_and_survives_a_broken_turn(
+    service, register, fast_config, monkeypatch
+):
+    register(b.linear())
+    dead = service.submit("model", fast_config())
+    service.store.claim()
+    recover, failures = service.recover, iter([OSError("disk is full")])
+
+    def recover_after_a_failure():
+        for failure in failures:
+            raise failure
+        recover()
+
+    monkeypatch.setattr(service, "recover", recover_after_a_failure)
+    executor = Executor(service)
+    executor.start()
+    for _ in range(100):
+        executor.wake()
+        if service.store.get_run(dead.id).status is RunStatus.FAILED:
+            break
+        time.sleep(0.05)
+    assert executor.alive
+    executor.close()
+    assert service.store.get_run(dead.id).error_code == "interrupted"
+
+
+def test_looking_for_backends_waits_for_a_running_benchmark(settings, service, monkeypatch):
+    monkeypatch.setattr("edgegauge.environment.capture", lambda **_: {"backends": []})
+    other = Service(settings)
+    with service.exclusive():
+        assert code(lambda: other.environment(timeout=0.1)) == "benchmark_running"
+    assert other.environment(timeout=0.1) == {"backends": []}
 
 
 def test_interrupting_leaves_no_running_run(service, register, fast_config):

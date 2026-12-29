@@ -7,14 +7,16 @@ import json
 import sys
 import tempfile
 import time
+import traceback
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, NoReturn
 
 import typer
 from pydantic import ValidationError
 from rich.console import Console
+from rich.markup import escape
 from rich.progress import BarColumn, Progress, TaskProgressColumn, TextColumn, TimeElapsedColumn
 from rich.table import Table
 
@@ -117,7 +119,7 @@ def serve(
 def show_environment(as_json: JsonFlag = False) -> None:
     """Show this machine and which backends really work."""
     with _errors():
-        found = _service().environment()
+        found = _ready_service().environment()
     if as_json:
         _print_json(found)
         return
@@ -129,7 +131,7 @@ def show_environment(as_json: JsonFlag = False) -> None:
     out.print(f"ONNX Runtime {runtime['onnxruntime']} ({runtime['onnxruntime_package']})")
     for backend in found["backends"]:
         mark = "[green]available[/]" if backend["available"] else "[yellow]not available[/]"
-        out.print(f"{backend['id']:<6}{mark}  {backend['reason']}", highlight=False)
+        out.print(f"{backend['id']:<6}{mark}  {escape(backend['reason'])}", highlight=False)
 
 
 # Models
@@ -146,7 +148,7 @@ def add_model(
 ) -> None:
     """Check a model and register it."""
     with _errors():
-        model = _register(_service(), path, name or path.stem, version, dim, input_range)
+        model = _register(_ready_service(), path, name or path.stem, version, dim, input_range)
     if as_json:
         _print_json(model.model_dump(mode="json"))
     else:
@@ -217,7 +219,7 @@ def run_benchmark(
 ) -> None:
     """Benchmark a registered model and wait for the result."""
     with _errors():
-        service = _service()
+        service = _ready_service()
         config = _config(
             backend=backend,
             batch_size=batch_size,
@@ -278,7 +280,7 @@ def show_run(run_id: str, as_json: JsonFlag = False) -> None:
 def rerun(run_id: str, as_json: JsonFlag = False) -> None:
     """Measure the same model again with the same settings."""
     with _errors():
-        service = _service()
+        service = _ready_service()
         run = _finish(service, [service.rerun(run_id)])[0]
     _show_run(run, as_json)
 
@@ -329,7 +331,7 @@ def reproduce(
     """Repeat an exported run, on this machine or another one, and show both results."""
     with _errors():
         original = _read_export(file)
-        service = _service()
+        service = _ready_service()
         record = next(
             (m for m in service.store.list_models() if m.sha256 == original.model_sha256), None
         )
@@ -342,10 +344,14 @@ def reproduce(
                 )
             if _sha256(model) != original.model_sha256:
                 raise EdgeGaugeError("wrong_model", f"{model} is not the file used in that run.")
-            dims = [f"{k}={v}" for k, v in original.config.dims.items()]
-            record = _register(
-                service, model, original.model_name, original.model_version, dims, None
-            )
+            with model.open("rb") as source:
+                record, _ = service.register_model(
+                    source,
+                    name=original.model_name,
+                    version=original.model_version,
+                    dims=original.config.dims,
+                    input_ranges=original.config.input_ranges,
+                )
         repeated = _finish(service, [service.submit(record.id, original.config)])[0]
     if repeated.status is not RunStatus.COMPLETED:
         _show_run(repeated, as_json=False)
@@ -408,7 +414,6 @@ def gate(
         if _state["data_dir"] is None:
             _state["data_dir"] = Path(temporary)
         limits = _limits(max_p50, max_p95, max_throughput, max_memory)
-        service = _service()
         config = _config(
             backend=backend,
             batch_size=batch_size,
@@ -419,16 +424,22 @@ def gate(
             seed=seed,
             intra_op_threads=threads,
             graph_optimization=optimization,
+            dims=_dims(dim),
+            input_ranges=_ranges(input_range),
         )
-        runs = []
-        for path, version in ((baseline, "baseline"), (candidate, "candidate")):
-            # The hash keeps repeated gates apart when they share a data directory.
-            label = f"{version}-{_sha256(path)[:12]}"
-            record = _register(service, path, "gate", label, dim, input_range)
-            runs.append(service.submit(record.id, config))
-            if len(runs) == 1 and _sha256(path) == _sha256(candidate):
-                err.print("[yellow]Both files are identical, so this only measures noise.[/]")
-        finished = _finish(service, runs)
+        service = _ready_service()
+        if _sha256(baseline) == _sha256(candidate):
+            err.print("Both files are identical, so this only measures noise.")
+        # Holding the machine keeps a server on the same data from starting one of the two alone.
+        with service.exclusive():
+            runs = []
+            for path, role in ((baseline, "baseline"), (candidate, "candidate")):
+                # Unique per file and settings, for gates that share a data directory.
+                content = f"{_sha256(path)}{config.dims}{config.input_ranges}"
+                label = f"{role}-{hashlib.sha256(content.encode()).hexdigest()[:12]}"
+                record = _register(service, path, "gate", label, dim, input_range)
+                runs.append(service.submit(record.id, config))
+            finished = _finish(service, runs)
         for run in finished:
             if run.status is not RunStatus.COMPLETED:
                 raise EdgeGaugeError(
@@ -445,20 +456,33 @@ def gate(
 
 @contextmanager
 def _errors() -> Iterator[None]:
-    """Turn expected errors into one readable line and a fixed exit code."""
+    """Turn every failure into a message and exit code 2, so that 1 always means a regression."""
     try:
         yield
     except EdgeGaugeError as error:
-        err.print(f"[red]Error:[/] {error.message}", highlight=False)
-        raise typer.Exit(EXIT_ERROR) from None
+        _fail(error.message)
     except ValidationError as error:
         for item in error.errors():
             where = ".".join(str(p) for p in item["loc"])
-            err.print(f"[red]Error:[/] {where} {item['msg']}".replace("  ", " "), highlight=False)
+            _say(f"{where}: {item['msg'].removeprefix('Value error, ')}".removeprefix(": "))
         raise typer.Exit(EXIT_ERROR) from None
-    except FileNotFoundError as error:
-        err.print(f"[red]Error:[/] File not found: {error.filename}", highlight=False)
-        raise typer.Exit(EXIT_ERROR) from None
+    except OSError as error:
+        _fail(f"{error.strerror}: {error.filename}" if error.filename else str(error))
+    except (typer.Exit, typer.Abort):
+        raise
+    except Exception:
+        traceback.print_exc()
+        _fail("This is a bug in EdgeGauge. Please report it with the lines above.")
+
+
+def _say(message: str) -> None:
+    # Messages can contain names from a model file, so they are not read as markup.
+    err.print(f"Error: {message}", highlight=False, markup=False)
+
+
+def _fail(message: str) -> NoReturn:
+    _say(message)
+    raise typer.Exit(EXIT_ERROR) from None
 
 
 def _settings(**overrides: Any) -> Settings:
@@ -468,6 +492,14 @@ def _settings(**overrides: Any) -> Settings:
 
 def _service() -> Service:
     return Service(_settings())
+
+
+def _ready_service() -> Service:
+    """For commands that measure: wait for the machine, then find out what it can do."""
+    service = _service()
+    with err.status("Looking for backends, or waiting for another benchmark"):
+        service.environment(timeout=-1)
+    return service
 
 
 def _register(
@@ -527,9 +559,12 @@ def _read_export(path: Path) -> RunRecord:
         content = json.loads(path.read_text(encoding="utf-8"))
         if content.get("format") != "edgegauge-run":
             raise ValueError
-        return RunRecord.model_validate(content["run"])
+        run = RunRecord.model_validate(content["run"])
     except (ValueError, KeyError, AttributeError):
         raise EdgeGaugeError("invalid_export", f"{path} is not an EdgeGauge run export.") from None
+    if run.status is not RunStatus.COMPLETED:
+        raise EdgeGaugeError("invalid_export", f"The run in {path} has no result to reproduce.")
+    return run
 
 
 def _finish(service: Service, runs: list[RunRecord]) -> list[RunRecord]:
@@ -612,7 +647,7 @@ def _print_comparison(result: dict[str, Any]) -> None:
         table.add_row(f"{m['label']} ({m['unit']})", before, after, change, limit, verdict)
     out.print(table)
     for text in [*item["blockers"], *item["notes"]]:
-        out.print(f"- {text}", highlight=False)
+        out.print(f"- {text}", highlight=False, markup=False)
     out.print(VERDICTS[item["verdict"]], highlight=False)
     out.print("This compares speed and memory only, not prediction quality.", style="dim")
 
@@ -635,21 +670,25 @@ def _print_run(run: RunRecord) -> None:
         highlight=False,
     )
     if summary is None:
-        out.print(f"Status: {run.status}. {run.error_message or ''}", highlight=False)
+        out.print(f"Status: {run.status}. {run.error_message or ''}", highlight=False, markup=False)
         return
-    table = Table("Latency (ms)", "p50", "p95", "p99", "mean", "max")
+    table = Table("Latency (ms)", "p50", "p95", "p99", "mean", "max", "items/s")
     for column in table.columns[1:]:
         column.justify = "right"
-    for key, label in (("inference", "Inference"), ("end_to_end", "End to end")):
-        values = summary["latency_ms"][key]
-        table.add_row(label, *(_number(values[k]) for k in ("p50", "p95", "p99", "mean", "max")))
+    speed = summary["throughput"]
+    for key, label, items in (
+        ("inference", "Inference", speed["items_per_second"]),
+        ("end_to_end", "End to end", speed["end_to_end_items_per_second"]),
+    ):
+        values = summary["latency_ms"][key] or {}
+        numbers = (values.get(k) for k in ("p50", "p95", "p99", "mean", "max"))
+        table.add_row(label, *(_number(v) for v in (*numbers, items)))
     out.print(table)
     resources = summary["resources"]
     lines = [
-        ("Throughput", f"{_number(summary['throughput']['items_per_second'])} items/s"),
         ("Model load", f"{_number(summary['load_ms']['median'])} ms"),
-        ("First inference", f"{_number(summary['first_inference_ms']['median'])} ms"),
-        ("Errors", f"{summary['errors']['count']} of {summary['samples']}"),
+        ("First inference", f"{_number((summary['first_inference_ms'] or {}).get('median'))} ms"),
+        ("Errors", f"{summary['errors']['count']} of {summary['errors']['total']}"),
         ("CPU", f"{resources['cpu']['cores_used']:.1f} cores"),
         ("Peak memory", f"{_number(resources['memory']['peak_mb'])} MB"),
     ]
@@ -673,7 +712,8 @@ def _print_model(model: ModelRecord) -> None:
             nodes = ", ".join(f"{count} on {name}" for name, count in check.placement.items())
             out.print(f"{check.backend:<8} [green]works[/], nodes: {nodes}", highlight=False)
         else:
-            out.print(f"{check.backend:<8} [red]failed[/]: {check.message}", highlight=False)
+            message = escape(check.message)
+            out.print(f"{check.backend:<8} [red]failed[/]: {message}", highlight=False)
 
 
 def _print_json(value: Any) -> None:

@@ -42,7 +42,11 @@ export const plural = (count, word) => `${count.toLocaleString("en-US")} ${word}
 
 export const BACKENDS = { cpu: "CPU", cuda: "CUDA" };
 
-/** The command that repeats a run. Every option is spelled out, so later defaults cannot change it. */
+/**
+ * The command that repeats a run, with every option spelled out so later defaults cannot change it.
+ * Names of inputs and dimensions come from the model file. Shells quote differently, so if a name
+ * has special characters there is no command to copy.
+ */
 export function command(run) {
   const c = run.config;
   const parts = [
@@ -57,13 +61,9 @@ export function command(run) {
     `--threads ${c.intra_op_threads}`,
     `--optimization ${c.graph_optimization}`,
   ];
-  for (const [name, size] of Object.entries(c.dims)) parts.push(`--dim ${quote(`${name}=${size}`)}`);
+  for (const [name, size] of Object.entries(c.dims)) parts.push(`--dim ${name}=${size}`);
   for (const [name, [low, high]] of Object.entries(c.input_ranges))
-    parts.push(`--input-range ${quote(`${name}=${low}:${high}`)}`);
-  return parts.join(" ");
-}
-
-/** Names come from the model file, so they must not be able to break out of the command. */
-function quote(text) {
-  return /^[\w.:/=-]+$/.test(text) ? text : `'${text.replaceAll("'", "'\\''")}'`;
+    parts.push(`--input-range ${name}=${low}:${high}`);
+  const text = parts.join(" ");
+  return /^[\w .:/=+-]+$/.test(text) ? text : null;
 }

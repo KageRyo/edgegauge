@@ -64,12 +64,14 @@ def test_register_measure_compare_export(client):
     rows = list(
         csv.DictReader(io.StringIO(client.get(f"/api/v1/runs/{first['id']}/samples.csv").text))
     )
-    assert len(rows) == 40
+    assert [r["stage"] for r in rows] == ["inference"] * 40 + ["end_to_end"] * 40
     exported = client.get(f"/api/v1/runs/{first['id']}/export.json").json()
     assert exported["run"]["config"] == first["config"]
     # The table and the JSON file hold the same raw values.
-    column = exported["sample_columns"].index("inference_ns")
-    assert [int(r["inference_ns"]) for r in rows] == [s[column] for s in exported["samples"]]
+    column = exported["sample_columns"].index("duration_ns")
+    assert [int(r["duration_ns"]) for r in rows] == [s[column] for s in exported["samples"]]
+    chart = client.get(f"/api/v1/runs/{first['id']}/chart").json()
+    assert len(chart["samples"]) == 40
 
     table = list(csv.DictReader(io.StringIO(client.get("/api/v1/runs/export.csv").text)))
     assert {r["version"] for r in table} == {"1", "2"}
@@ -109,6 +111,8 @@ def test_problems_have_a_code_and_a_message(client):
     assert error(start(client, iterations=0)) == (422, "invalid_request")
     assert error(start(client, iterations=100_000, rounds=10)) == (422, "invalid_request")
     assert error(start(client, unknown=1)) == (422, "invalid_request")
+    reversed_range = upload(client, version="2", input_ranges='{"x": [5, 1]}')
+    assert error(reversed_range) == (422, "invalid_range")
 
 
 def test_numbers_that_json_cannot_store_do_not_break_the_run_list(client):

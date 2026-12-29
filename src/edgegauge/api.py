@@ -15,7 +15,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, TypeAdapter, ValidationError
 from starlette.exceptions import HTTPException
 
-from edgegauge import __version__, export
+from edgegauge import __version__, export, stats
 from edgegauge.errors import EdgeGaugeError
 from edgegauge.schemas import (
     Dims,
@@ -123,6 +123,8 @@ def _routes(service: Service, executor: Executor) -> APIRouter:
 
     @router.get("/health", tags=["system"])
     def health() -> dict[str, str]:
+        if not executor.alive:
+            raise EdgeGaugeError("queue_stopped", "Benchmarks are not processed.", status=503)
         return {"status": "ok", "version": __version__}
 
     @router.get("/environment", tags=["system"])
@@ -225,21 +227,25 @@ def _routes(service: Service, executor: Executor) -> APIRouter:
 
     @router.get("/runs/{run_id}/chart", tags=["runs"])
     def chart(run_id: str) -> dict[str, Any]:
-        """Samples and resource readings, thinned out for drawing."""
-        samples = store.samples(store.get_run(run_id).id)
-        step = max(1, -(-len(samples) // MAX_CHART_SAMPLES))
+        """Inference samples and resource readings for drawing.
+
+        The histogram covers all samples. The list of single samples is thinned out.
+        """
+        rows = [s for s in store.samples(store.get_run(run_id).id) if s[0] == "inference"]
+        step = max(1, -(-len(rows) // MAX_CHART_SAMPLES))
         return {
             "samples": [
-                {"round": s[0], "seq": s[1], "inference_ms": s[4] / 1e6, "ok": bool(s[6])}
-                for s in samples[::step]
+                {"round": s[1], "seq": s[2], "inference_ms": s[5] / 1e6, "ok": bool(s[6])}
+                for s in rows[::step]
             ],
             "every": step,
+            "histogram": stats.histogram([s[5] / 1e6 for s in rows if s[6]]),
             "timeline": store.timeline(run_id),
         }
 
     @router.get("/runs/{run_id}/samples.csv", tags=["export"])
     def export_samples(run_id: str) -> StreamingResponse:
-        """Every measured inference, unmodified."""
+        """Every measured inference and every end-to-end request, unmodified."""
         run = store.get_run(run_id)
         return _download(
             export.samples_to_csv(store.samples(run.id)), f"edgegauge-{run.id}-samples.csv"

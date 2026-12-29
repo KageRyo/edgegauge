@@ -161,12 +161,14 @@ def _differences(
     for key, label in _WORKLOAD:
         if differs(label, getattr(base.config, key), getattr(cand.config, key)):
             blockers.append(f"The {label} is different.")
-    if differs("dimensions", base.config.dims, cand.config.dims):
+    # The same input data means the same shapes, even if a dimension got another name.
+    same_input = base.input_digest == cand.input_digest
+    if not same_input and differs("dimensions", base.config.dims, cand.config.dims):
         blockers.append("The input dimensions are different.")
     if differs("machine", base_env.get("fingerprint"), cand_env.get("fingerprint")):
         blockers.append("The runs were made on different machines or with different limits.")
 
-    if base.input_digest != cand.input_digest and not blockers:
+    if not same_input and not blockers:
         if _signature(models[base.model_id]) == _signature(models[cand.model_id]):
             differs("input data", (base.input_digest or "")[:12], (cand.input_digest or "")[:12])
             blockers.append("The input data is different. Use the same seed and input ranges.")
@@ -225,7 +227,7 @@ def _judge(worse_pct: float, limit: float, base: list[float], cand: list[float])
     """A change counts when it passes the limit and every round agrees with it.
 
     "Every round agrees" means the two ranges do not overlap. With three rounds each, random
-    order gives that result in one direction 1 time in 20; with five rounds, 1 in 252.
+    order gives that result in one direction 1 time in 20 per metric; with five, 1 in 252.
     """
     if abs(worse_pct) <= limit:
         return NO_CHANGE

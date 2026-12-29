@@ -593,7 +593,7 @@
           "runs"
         ],
         "summary": "Chart",
-        "description": "Samples and resource readings, thinned out for drawing.",
+        "description": "Inference samples and resource readings for drawing.\n\nThe histogram covers all samples. The list of single samples is thinned out.",
         "operationId": "chart_api_v1_runs__run_id__chart_get",
         "parameters": [
           {
@@ -638,7 +638,7 @@
           "export"
         ],
         "summary": "Export Samples",
-        "description": "Every measured inference, unmodified.",
+        "description": "Every measured inference and every end-to-end request, unmodified.",
         "operationId": "export_samples_api_v1_runs__run_id__samples_csv_get",
         "parameters": [
           {

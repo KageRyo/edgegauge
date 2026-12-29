@@ -59,7 +59,9 @@ def run_worker(
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
-        env={k: v for k, v in os.environ.items() if k.upper() in PASSED_VARIABLES},
+        # CUDA numbers devices by speed unless told otherwise, NVML numbers them by slot.
+        env={"CUDA_DEVICE_ORDER": "PCI_BUS_ID"}
+        | {k: v for k, v in os.environ.items() if k.upper() in PASSED_VARIABLES},
         text=True,
         encoding="utf-8",
         errors="replace",
@@ -212,7 +214,7 @@ class _Watch:
     def report(self, result: dict[str, Any]) -> dict[str, Any]:
         if "cpu_ns" not in result:
             return {}
-        cores = result["cpu_ns"] / result["wall_ns"]
+        cores = result["cpu_ns"] / result["inference"]["wall_ns"]
         measuring = [p for p in self._points if p["phase"] == "measuring"]
         gpu = None
         if self._monitor and self._monitor.available:

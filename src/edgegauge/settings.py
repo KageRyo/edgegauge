@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from platformdirs import user_cache_path, user_data_path
-from pydantic import Field
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 MIB = 1024 * 1024
@@ -32,6 +32,11 @@ class Settings(BaseSettings):
     max_run_seconds: int = Field(default=900, ge=1)
     check_timeout_seconds: int = Field(default=120, ge=1)
     max_queued_runs: int = Field(default=50, ge=1)
+
+    @field_validator("data_dir", "lock_file")
+    @classmethod
+    def _expand_home(cls, path: Path) -> Path:
+        return path.expanduser()
 
     @property
     def database(self) -> Path:

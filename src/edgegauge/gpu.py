@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import os
 from typing import Any
 
 MIB = 1024 * 1024
 
 
 class GpuMonitor:
-    """Reads the first visible GPU. Values cover the whole device, not only this process."""
+    """Reads the GPU that CUDA uses. Values cover the whole device, not only this process."""
 
     def __init__(self) -> None:
         self.available = False
@@ -18,7 +19,7 @@ class GpuMonitor:
 
             pynvml.nvmlInit()
             self._nvml: Any = pynvml
-            self._handle = pynvml.nvmlDeviceGetHandleByIndex(0)
+            self._handle = _first_cuda_device(pynvml)
             self.available = True
         except ImportError:
             self.reason = "The nvidia-ml-py package is not installed."
@@ -30,10 +31,14 @@ class GpuMonitor:
             return None
         name = self._nvml.nvmlDeviceGetName(self._handle)
         driver = self._nvml.nvmlSystemGetDriverVersion()
+        try:
+            memory = round(self._nvml.nvmlDeviceGetMemoryInfo(self._handle).total / MIB)
+        except self._nvml.NVMLError:
+            memory = None  # GPUs that share memory with the CPU do not report it.
         return {
             "name": name if isinstance(name, str) else name.decode(),
             "driver": driver if isinstance(driver, str) else driver.decode(),
-            "memory_mb": round(self._nvml.nvmlDeviceGetMemoryInfo(self._handle).total / MIB),
+            "memory_mb": memory,
         }
 
     def memory_used_mb(self) -> float | None:
@@ -58,3 +63,13 @@ class GpuMonitor:
         if self.available:
             self._nvml.nvmlShutdown()
             self.available = False
+
+
+def _first_cuda_device(nvml: Any) -> Any:
+    """NVML ignores CUDA_VISIBLE_DEVICES, so look up the first device it names."""
+    chosen = os.environ.get("CUDA_VISIBLE_DEVICES", "0").split(",")[0].strip()
+    if chosen.startswith(("GPU-", "MIG-")):
+        return nvml.nvmlDeviceGetHandleByUUID(chosen)
+    if not chosen.isdigit():
+        raise ValueError("CUDA_VISIBLE_DEVICES hides every GPU")
+    return nvml.nvmlDeviceGetHandleByIndex(int(chosen))

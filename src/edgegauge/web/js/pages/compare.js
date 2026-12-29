@@ -117,12 +117,12 @@ function Comparison({ result, ids, limits, setLimits, setBaseline }) {
         </select>
       </label>
       ${LIMITS.map(
-        ([name, label]) => html`<${Field}
+        ([name, label, normal]) => html`<${Field}
           label=${label}
           type="number"
           min="0"
           step="any"
-          placeholder="No limit"
+          placeholder=${normal === "" ? "No limit" : `Default: ${normal}`}
           value=${limits[name]}
           onInput=${(e) => setLimits({ ...limits, [name]: e.target.value })}
         />`,

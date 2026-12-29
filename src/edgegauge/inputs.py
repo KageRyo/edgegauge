@@ -39,12 +39,16 @@ def free_dims(inputs: list[TensorSpec]) -> list[str]:
     return found
 
 
-def fixed_batch(inputs: list[TensorSpec]) -> int | None:
-    """Batch size baked into the model, or None when the batch size can be chosen."""
+def fixed_sizes(inputs: list[TensorSpec]) -> set[int] | None:
+    """Batch sizes that make sense for a model with a fixed input, or None if it is dynamic.
+
+    The input never changes for such a model. The batch size only says how many items one
+    inference counts as: usually the first axis, but a [16000] audio clip or a [3, 224, 224]
+    image is one item, and nothing in the file tells the difference.
+    """
     if batch_dims(inputs):
         return None
-    first = next((s.shape[0] for s in inputs if s.shape), 1)
-    return int(first)
+    return {1, *(int(s.shape[0]) for s in inputs[:1] if s.shape)}
 
 
 def resolve_shapes(inputs: list[TensorSpec], dims: Dims, batch_size: int) -> list[tuple[int, ...]]:
@@ -70,14 +74,15 @@ def resolve_shapes(inputs: list[TensorSpec], dims: Dims, batch_size: int) -> lis
             status=422,
             details={"dims": missing},
         )
-    fixed = fixed_batch(inputs)
-    if fixed is not None and batch_size != fixed:
+    fixed = fixed_sizes(inputs)
+    if fixed is not None and batch_size not in fixed:
+        allowed = " or ".join(str(n) for n in sorted(fixed))
         raise EdgeGaugeError(
             "fixed_batch",
-            f"This model only accepts batch size {fixed}. "
+            f"The input size of this model is fixed, so the batch size can only be {allowed}. "
             "Export it with a dynamic first dimension to test other sizes.",
             status=422,
-            details={"batch_size": fixed},
+            details={"allowed": sorted(fixed)},
         )
     sizes = dict.fromkeys(batch_dims(inputs), batch_size) | dims
     return [
@@ -103,6 +108,10 @@ def check_ranges(inputs: list[TensorSpec], ranges: Ranges) -> None:
                 details={"known": sorted(by_name)},
             )
         dtype = np.dtype(by_name[name].dtype)
+        if not low < high:
+            raise EdgeGaugeError(
+                "invalid_range", f"The range for '{name}' must have low < high.", status=422
+            )
         if dtype.kind in "iu":
             info = np.iinfo(dtype)
             if low != int(low) or high != int(high) or low < info.min or high > int(info.max) + 1:

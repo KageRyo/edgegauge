@@ -36,7 +36,12 @@ Emit = Callable[[dict[str, Any]], None]
 
 
 def run_round(task: dict[str, Any], emit: Emit) -> dict[str, Any]:
-    """Load the model once, warm it up, and measure `iterations` inferences."""
+    """Load the model once, warm it up, and measure `iterations` inferences in two stages.
+
+    The first stage calls nothing but the runtime. The second one adds decoding the request and
+    encoding the answer. They are separate because that extra work holds Python's global lock:
+    in one loop with several clients it would slow down the inferences it is measured with.
+    """
     config = RunConfig.model_validate(task["config"])
     specs = [TensorSpec.model_validate(s) for s in task["inputs"]]
     backend = get_backend(config.backend)
@@ -44,9 +49,7 @@ def run_round(task: dict[str, Any], emit: Emit) -> dict[str, Any]:
     emit({"event": "phase", "phase": "preparing"})
     batches = make_pool(specs, config)
     payloads = [_encode(list(b.values())) for b in batches]
-    input_digest = data.digest(batches)
     names = [s.name for s in specs]
-    del batches
     backend.prepare()
 
     process = psutil.Process()
@@ -57,43 +60,46 @@ def run_round(task: dict[str, Any], emit: Emit) -> dict[str, Any]:
     load_ns = time.perf_counter_ns() - started
     after_load = process.memory_info().rss
 
-    emit({"event": "phase", "phase": "warmup"})
-    first_ns: int | None = None
+    def infer(i: int) -> None:
+        session.run(batches[i % len(batches)])
+
+    def serve(i: int) -> None:
+        arrays = _decode(payloads[i % len(payloads)])
+        _encode(session.run(dict(zip(names, arrays, strict=True))))
+
+    first_ns = None
     if config.warmup:
+        emit({"event": "phase", "phase": "warmup"})
         # The very first inference allocates memory and compiles kernels, so it is timed alone.
-        warm = _drive(session, names, payloads, count=1, clients=1)
-        first_ns = int(warm["infer_ns"][0])
+        first_ns = _first(drive(infer, count=1, clients=1))
         if config.warmup > 1:
             clients = min(config.concurrency, config.warmup - 1)
-            _drive(session, names, payloads, count=config.warmup - 1, clients=clients)
+            drive(infer, count=config.warmup - 1, clients=clients)
 
-    emit({"event": "phase", "phase": "measuring"})
+    def report(offset: int) -> Callable[[int], None]:
+        total = 2 * config.iterations
+        return lambda done: emit({"event": "progress", "done": offset + done, "total": total})
+
     gc.collect()
     gc.disable()
+    emit({"event": "phase", "phase": "measuring"})
     cpu_before = time.process_time_ns()
-    result = _drive(
-        session,
-        names,
-        payloads,
-        count=config.iterations,
-        clients=config.concurrency,
-        progress=lambda done: emit({"event": "progress", "done": done}),
-    )
+    inference = drive(infer, config.iterations, config.concurrency, report(0))
     cpu_ns = time.process_time_ns() - cpu_before
+    emit({"event": "phase", "phase": "end_to_end"})
+    end_to_end = drive(serve, config.iterations, config.concurrency, report(config.iterations))
     gc.enable()
     emit({"event": "phase", "phase": "finishing"})
 
-    if first_ns is None:
-        first_ns = int(result["infer_ns"][0])
     return {
-        **{k: v.tolist() if isinstance(v, np.ndarray) else v for k, v in result.items()},
+        "inference": inference,
+        "end_to_end": end_to_end,
         "load_ns": load_ns,
-        "first_ns": first_ns,
+        "first_ns": first_ns if config.warmup else _first(inference),
         "cpu_ns": cpu_ns,
         "before_load_mb": before_load / MIB,
         "after_load_mb": after_load / MIB,
-        "input_digest": input_digest,
-        "pool_size": len(payloads),
+        "input_digest": data.digest(batches),
     }
 
 
@@ -119,21 +125,16 @@ def _load(backend: Any, path: str, config: RunConfig) -> Session:
         raise _failure("load_failed", error) from error
 
 
-def _drive(
-    session: Session,
-    names: list[str],
-    payloads: list[list[bytes]],
-    *,
+def drive(
+    request: Callable[[int], None],
     count: int,
     clients: int,
     progress: Callable[[int], None] | None = None,
 ) -> dict[str, Any]:
     """Closed-loop load: each client sends its next request as soon as the last one returns."""
-    start_ns = np.zeros(count, dtype=np.int64)
-    infer_ns = np.zeros(count, dtype=np.int64)
-    e2e_ns = np.zeros(count, dtype=np.int64)
-    client_of = np.zeros(count, dtype=np.int64)
-    ok = np.zeros(count, dtype=bool)
+    # Plain lists: storing into them is several times faster than into NumPy arrays.
+    start_ns, duration_ns, client_of = [0] * count, [0] * count, [0] * count
+    ok = [False] * count
     errors: list[str] = []
     ticket = itertools.count()
     barrier = threading.Barrier(clients + 1)
@@ -142,24 +143,18 @@ def _drive(
     def client(ident: int) -> None:
         barrier.wait()
         while (i := next(ticket)) < count:
-            payload = payloads[i % len(payloads)]
-            t0 = clock()
-            t1 = t2 = t0
+            begin = clock()
             try:
-                feeds = dict(zip(names, _decode(payload), strict=True))
-                t1 = clock()
-                outputs = session.run(feeds)
-                t2 = clock()
-                _encode(outputs)
+                request(i)
+                end = clock()
                 ok[i] = True
             except Exception as error:
+                end = clock()
                 message = _describe(error)
                 if len(errors) < 5 and message not in errors:
                     errors.append(message)
-            t3 = clock()
-            start_ns[i] = t0
-            infer_ns[i] = t2 - t1
-            e2e_ns[i] = t3 - t0
+            start_ns[i] = begin
+            duration_ns[i] = end - begin
             client_of[i] = ident
 
     threads = [threading.Thread(target=client, args=(n,), daemon=True) for n in range(clients)]
@@ -170,18 +165,22 @@ def _drive(
         while thread.is_alive():
             thread.join(PROGRESS_INTERVAL)
             if progress and thread.is_alive():
-                progress(int(np.count_nonzero(start_ns)))
+                progress(count - start_ns.count(0))
 
-    begin = int(np.min(start_ns))
+    begin = min(start_ns)
     return {
-        "wall_ns": int(np.max(start_ns + e2e_ns)) - begin,
-        "start_ns": start_ns - begin,
-        "infer_ns": infer_ns,
-        "e2e_ns": e2e_ns,
+        "wall_ns": max(s + d for s, d in zip(start_ns, duration_ns, strict=True)) - begin,
+        "start_ns": [s - begin for s in start_ns],
+        "duration_ns": duration_ns,
         "client": client_of,
         "ok": ok,
         "errors": errors,
     }
+
+
+def _first(stage: dict[str, Any]) -> int | None:
+    """Duration of the first inference, or None if it failed."""
+    return stage["duration_ns"][0] if stage["ok"][0] else None
 
 
 def _encode(arrays: list[np.ndarray[Any, Any]]) -> list[bytes]:
@@ -206,10 +205,10 @@ def check_model(task: dict[str, Any], emit: Emit) -> dict[str, Any]:
     session = _load(backend, task["path"], config)
     feeds = make_pool(specs, config)[0]
     try:
-        outputs = session.run(feeds)
+        session.run(feeds)
     except Exception as error:
         raise _failure("inference_failed", error) from error
-    return {"placement": session.placement(), "output_shapes": [list(o.shape) for o in outputs]}
+    return {"placement": session.placement()}
 
 
 def probe_backend(task: dict[str, Any], emit: Emit) -> dict[str, Any]:

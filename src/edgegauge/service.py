@@ -61,22 +61,24 @@ class Service:
         self.store = Store(settings.database)
         self._lock = FileLock(settings.lock_file)
         self._environment: dict[str, Any] | None = None
-        self._environment_guard = threading.Lock()
 
     # Environment
 
-    def environment(self) -> dict[str, Any]:
-        """Describe this machine. Detected on first use and then remembered."""
-        with self._environment_guard:
-            if self._environment is None:
-                self._environment = environment.capture(
-                    timeout=self.settings.check_timeout_seconds,
-                    memory_mb=self.settings.max_memory_mb,
-                )
-            return self._environment
+    def environment(self, *, timeout: float = 30) -> dict[str, Any]:
+        """Describe this machine. Detected on first use and then remembered.
+
+        Detection starts every backend, so it waits for a running benchmark to finish.
+        """
+        if self._environment is None:
+            with self.exclusive(timeout):
+                if self._environment is None:
+                    self._environment = environment.capture(
+                        timeout=self.settings.check_timeout_seconds,
+                        memory_mb=self.settings.max_memory_mb,
+                    )
+        return self._environment
 
     def refresh_environment(self) -> dict[str, Any]:
-        """Detect everything again. Loads the runtimes, so it must not overlap a benchmark."""
         with self.exclusive(timeout=2):
             self._environment = None
             return self.environment()
@@ -86,14 +88,17 @@ class Service:
 
     @contextmanager
     def exclusive(self, timeout: float = -1) -> Iterator[None]:
-        """Hold the machine for one benchmark. Anything that loads a model takes this lock."""
+        """Hold the machine for one benchmark. Anything that loads a model takes this lock.
+
+        A thread that already holds it can take it again.
+        """
         try:
             self._lock.acquire(timeout=timeout)
         except Timeout as error:
             raise EdgeGaugeError(
                 "benchmark_running",
-                "A benchmark is running. This would disturb its timing, so try again when it "
-                "has finished.",
+                "Another benchmark is running, and this would disturb its timing. "
+                "Try again when it has finished.",
                 status=409,
             ) from error
         try:
@@ -117,6 +122,7 @@ class Service:
         Registering the same file again under the same name and version returns the existing
         record, so a CI job can repeat the call safely.
         """
+        dims, input_ranges = dims or {}, input_ranges or {}
         for label, value in (("name", name), ("version", version)):
             if not re.fullmatch(NAME_PATTERN, value):
                 raise EdgeGaugeError(
@@ -130,19 +136,26 @@ class Service:
         try:
             with os.fdopen(descriptor, "wb") as target:
                 sha256, size = self._copy(source, target)
-            existing = self._find_version(name, version)
-            if existing:
-                if existing.sha256 != sha256:
-                    raise version_taken(name, version)
-                return existing, False
-
             with self.exclusive(timeout=10):
-                record = self._check_upload(
-                    path, name, version, sha256, size, dims or {}, input_ranges or {}
-                )
-            path.replace(self.model_path(sha256))
-            self.store.add_model(record)
-            return record, True
+                existing = self._find_version(name, version)
+                if existing:
+                    if existing.sha256 != sha256:
+                        raise version_taken(name, version)
+                    # Settings that are left out mean "as before".
+                    if (dims and dims != existing.dims) or (
+                        input_ranges and input_ranges != existing.input_ranges
+                    ):
+                        raise EdgeGaugeError(
+                            "version_exists",
+                            f"{name}:{version} is already registered with other dimensions or "
+                            "input ranges. Set them for the run, or use a new version name.",
+                            status=409,
+                        )
+                    return existing, False
+                record = self._check_upload(path, name, version, sha256, size, dims, input_ranges)
+                path.replace(self.model_path(sha256))
+                self.store.add_model(record)
+                return record, True
         finally:
             path.unlink(missing_ok=True)
 
@@ -180,12 +193,11 @@ class Service:
     ) -> ModelRecord:
         info = self._run_check({"task": "inspect", "path": str(path)})
         specs = [TensorSpec.model_validate(s) for s in info["inputs"]]
-        batch = data.fixed_batch(specs) or 1
-        self._check_inputs(specs, dims, ranges, batch)
+        self._check_inputs(specs, dims, ranges, batch_size=1)
 
         checks = []
         for backend_id in self.available_backends():
-            config = RunConfig(backend=backend_id, dims=dims, input_ranges=ranges, batch_size=batch)
+            config = RunConfig(backend=backend_id, dims=dims, input_ranges=ranges)
             task = {
                 "task": "check",
                 "path": str(path),
@@ -257,6 +269,7 @@ class Service:
         self, model_ref: str, config: RunConfig, *, rerun_of: str | None = None
     ) -> RunRecord:
         """Validate a benchmark and put it in the queue."""
+        self.recover()
         model = self.store.get_model(model_ref)
         get_backend(config.backend)
         status = next(b for b in self.environment()["backends"] if b["id"] == config.backend)
@@ -284,6 +297,12 @@ class Service:
         return self.store.add_run(
             model.id, config, max_queued=self.settings.max_queued_runs, rerun_of=rerun_of
         )
+
+    def recover(self) -> None:
+        """Close runs whose process is gone. Whoever holds the lock knows that nothing runs."""
+        if self.store.has_running():
+            with contextlib.suppress(EdgeGaugeError), self.exclusive(timeout=0):
+                self.store.fail_stale_runs()
 
     def rerun(self, run_id: str) -> RunRecord:
         run = self.store.get_run(run_id)
@@ -353,16 +372,17 @@ class _Execution:
         number = len(self.rounds) + 1
         store = self.service.store
 
+        phase = "starting"
+
         def report(event: dict[str, Any]) -> None:
-            done = event.get("done", 0)
-            before = (number - 1) * config.iterations
+            nonlocal phase
+            phase = event.get("phase", phase)
+            part = event["done"] / event["total"] if "done" in event else 0.0
             progress = {
-                "phase": event.get("phase", "measuring"),
+                "phase": phase,
                 "round": number,
                 "rounds": config.rounds,
-                "done": done,
-                "iterations": config.iterations,
-                "percent": round((before + done) / (config.rounds * config.iterations) * 100, 1),
+                "percent": round((number - 1 + part) / config.rounds * 100, 1),
             }
             store.set_progress(self.run.id, progress)
             if on_progress:
@@ -387,15 +407,14 @@ class _Execution:
         self.rounds.append({**result, "resources": resources})
 
     def complete(self) -> None:
-        if not any(any(r["ok"]) for r in self.rounds):
-            message = next((m for r in self.rounds for m in r["errors"]), "unknown error")
+        if not any(any(r["inference"]["ok"]) for r in self.rounds):
+            message = next((m for r in self.rounds for m in r["inference"]["errors"]), "unknown")
             raise EdgeGaugeError("inference_failed", f"Every inference failed: {message}")
         timeline = [
             {"round": n, "points": r["resources"].pop("timeline")}
             for n, r in enumerate(self.rounds, 1)
         ]
         summary = stats.summarize(self.rounds, items_per_inference=self.run.config.batch_size)
-        summary["input_pool"] = self.rounds[0]["pool_size"]
         if self.busy_pct > BUSY_HOST_PCT:
             summary["warnings"].append(
                 {
@@ -415,11 +434,17 @@ class _Execution:
 
     def _samples(self) -> Iterator[SampleRow]:
         for number, r in enumerate(self.rounds, 1):
-            columns = zip(
-                r["client"], r["start_ns"], r["infer_ns"], r["e2e_ns"], r["ok"], strict=True
-            )
-            for seq, (client, start, inference, total, ok) in enumerate(columns):
-                yield number, seq, client, start, inference, total, int(ok)
+            for name in stats.STAGES:
+                stage = r[name]
+                columns = zip(
+                    stage["client"],
+                    stage["start_ns"],
+                    stage["duration_ns"],
+                    stage["ok"],
+                    strict=True,
+                )
+                for seq, (client, start, duration, ok) in enumerate(columns):
+                    yield name, number, seq, client, start, duration, int(ok)
 
     def end(self, status: RunStatus, code: str, message: str) -> None:
         self.service.store.end_run(self.run.id, status, code, message)
@@ -463,6 +488,10 @@ class Executor:
         self._wake = threading.Event()
         self._thread = threading.Thread(target=self._loop, name="executor", daemon=True)
 
+    @property
+    def alive(self) -> bool:
+        return self._thread.is_alive()
+
     def start(self) -> None:
         self._thread.start()
 
@@ -475,20 +504,22 @@ class Executor:
         self._thread.join(timeout=10)
 
     def _loop(self) -> None:
-        with contextlib.suppress(EdgeGaugeError):
-            self._service.environment()  # Detect early, so the first page load does not wait.
         while not self._stop.is_set():
+            try:
+                self._turn()
+            except EdgeGaugeError as error:
+                # Another process holds the machine. Try again on the next turn.
+                if error.code != "benchmark_running":
+                    log.warning("Benchmark not started: %s", error.message)
+            except Exception:
+                # A full disk or a locked database must not stop the queue for good.
+                log.exception("Unexpected error in the benchmark queue")
             # The CLI can add runs from another process, so look at the database regularly.
             self._wake.wait(timeout=1.0)
             self._wake.clear()
-            while not self._stop.is_set() and self._service.store.has_queued():
-                try:
-                    if not self._service.execute(stop=self._stop, lock_timeout=1):
-                        break
-                except EdgeGaugeError as error:
-                    if error.code != "benchmark_running":
-                        log.warning("Run failed to start: %s", error.message)
-                    break  # Try again on the next turn.
-                except Exception:
-                    log.exception("Unexpected error while running a benchmark")
-                    break
+
+    def _turn(self) -> None:
+        self._service.recover()
+        self._service.environment(timeout=1)  # Detect early, so the first page load is quick.
+        while not self._stop.is_set() and self._service.store.has_queued():
+            self._service.execute(stop=self._stop, lock_timeout=1)

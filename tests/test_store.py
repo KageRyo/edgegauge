@@ -28,7 +28,11 @@ def add(store, seed=0, limit=10):
 
 def finish(store, run):
     store.complete_run(
-        run.id, input_digest="d", summary={}, timeline=[], samples=iter([(1, 0, 0, 0, 5, 9, 1)])
+        run.id,
+        input_digest="d",
+        summary={},
+        timeline=[],
+        samples=iter([("inference", 1, 0, 0, 0, 5, 1)]),
     )
 
 
@@ -53,7 +57,7 @@ def test_results_survive_reopening(store, tmp_path):
     finish(store, run)
     again = Store(tmp_path / "test.db")
     assert again.get_run(run.id).status is RunStatus.COMPLETED
-    assert again.samples(run.id) == [(1, 0, 0, 0, 5, 9, 1)]
+    assert again.samples(run.id) == [("inference", 1, 0, 0, 0, 5, 1)]
 
 
 def test_a_waiting_run_is_cancelled_at_once(store):
