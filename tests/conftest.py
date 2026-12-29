@@ -18,7 +18,7 @@ FAST = {"warmup": 2, "iterations": 20, "rounds": 2}
 
 @pytest.fixture(scope="session")
 def cpu_environment():
-    """The real environment, captured once. CUDA is switched off so tests behave the same anywhere."""
+    """The real environment, captured once, without CUDA so that tests behave the same anywhere."""
     found = environment.capture(timeout=60, memory_mb=4096)
     for backend in found["backends"]:
         if backend["id"] != "cpu":

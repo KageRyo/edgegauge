@@ -290,6 +290,9 @@ gpu = [
 ]
 
 [package.dev-dependencies]
+browser = [
+    { name = "playwright" },
+]
 dev = [
     { name = "httpx" },
     { name = "mypy" },
@@ -298,9 +301,6 @@ dev = [
     { name = "ruff" },
     { name = "types-protobuf" },
     { name = "types-psutil" },
-]
-e2e = [
-    { name = "playwright" },
 ]
 
 [package.metadata]
@@ -323,6 +323,7 @@ requires-dist = [
 provides-extras = ["cpu", "gpu"]
 
 [package.metadata.requires-dev]
+browser = [{ name = "playwright", specifier = ">=1.49" }]
 dev = [
     { name = "httpx", specifier = ">=0.27" },
     { name = "mypy", specifier = ">=1.13" },
@@ -332,7 +333,6 @@ dev = [
     { name = "types-protobuf", specifier = ">=7.37.0.20261227" },
     { name = "types-psutil", specifier = ">=7.2.2.20261223" },
 ]
-e2e = [{ name = "playwright", specifier = ">=1.49" }]
 
 [[package]]
 name = "fastapi"

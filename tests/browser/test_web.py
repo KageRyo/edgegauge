@@ -1,0 +1,173 @@
+"""The web interface against a real server, a real browser and real benchmarks."""
+
+import json
+import os
+import re
+import socket
+import subprocess
+import sys
+import time
+import urllib.request
+
+import builders as b
+import pytest
+
+playwright = pytest.importorskip("playwright.sync_api")
+expect = playwright.expect
+
+pytestmark = pytest.mark.browser
+
+
+@pytest.fixture(scope="module")
+def server(tmp_path_factory):
+    folder = tmp_path_factory.mktemp("web")
+    with socket.socket() as free:
+        free.bind(("127.0.0.1", 0))
+        port = free.getsockname()[1]
+    env = {
+        **os.environ,
+        "EDGEGAUGE_DATA_DIR": str(folder / "data"),
+        "EDGEGAUGE_LOCK_FILE": str(folder / "lock"),
+        "CUDA_VISIBLE_DEVICES": "-1",
+    }
+    command = [sys.executable, "-m", "edgegauge.cli", "serve", "--port", str(port)]
+    process = subprocess.Popen(command, env=env, cwd=folder)
+    url = f"http://127.0.0.1:{port}"
+    for _ in range(100):
+        try:
+            urllib.request.urlopen(f"{url}/api/v1/environment", timeout=30)
+            break
+        except OSError:
+            time.sleep(0.1)
+    yield url
+    process.terminate()
+    process.wait(timeout=20)
+
+
+@pytest.fixture(scope="module")
+def browser():
+    with playwright.sync_playwright() as p:
+        made = p.chromium.launch()
+        yield made
+        made.close()
+
+
+@pytest.fixture
+def page(browser, server):
+    made = browser.new_page(base_url=server)
+    problems = []
+    made.on("pageerror", lambda e: problems.append(str(e)))
+    # Refused requests are expected in these tests. Everything else in the console is a bug.
+    made.on(
+        "console",
+        lambda m: (
+            problems.append(m.text)
+            if m.type == "error" and "Failed to load resource" not in m.text
+            else None
+        ),
+    )
+    yield made
+    made.close()
+    assert problems == []
+
+
+@pytest.fixture
+def files(tmp_path):
+    def save(name, model):
+        path = tmp_path / name
+        path.write_bytes(model if isinstance(model, bytes) else model.SerializeToString())
+        return path
+
+    return save
+
+
+def add_model(page, path, version, name="net"):
+    page.goto("/#/models")
+    expect(page.get_by_role("heading", name="Models")).to_be_visible()
+    file = page.get_by_label("ONNX file")
+    button = page.get_by_role("button", name="Add model")
+    expect(file.or_(button).first).to_be_visible()
+    if not file.is_visible():
+        button.click()
+    file.set_input_files(path)
+    page.get_by_label("Name", exact=True).fill(name)
+    page.get_by_label("Version", exact=True).fill(version)
+    button.click()
+
+
+def measure(page, iterations="60"):
+    page.get_by_label("Iterations").fill(iterations)
+    page.get_by_label("Rounds").fill("2")
+    page.get_by_role("button", name="Start benchmark").click()
+    page.wait_for_url(re.compile("#/runs/"))
+
+
+def test_first_visit_to_comparison(page, files):
+    page.goto("/")
+    expect(page.get_by_text("Add an ONNX file to start.")).to_be_visible()
+
+    add_model(page, files("broken.onnx", b"not a model"), "1")
+    expect(page.get_by_role("alert")).to_contain_text("not a readable ONNX model")
+
+    # A model with a dynamic dimension: the form asks for its size and then continues.
+    add_model(page, files("tokens.onnx", b.tokens()), "1", name="tokens")
+    page.get_by_label("sequence").fill("8")
+    page.get_by_role("button", name="Add model").click()
+    expect(page.get_by_role("heading", name="tokens:1")).to_be_visible()
+
+    # Without a GPU the option is visible, disabled and explained.
+    cuda = page.get_by_role("radio", name="CUDA (not available)")
+    expect(cuda).to_be_disabled()
+
+    for version, scale in (("1", 2.0), ("2", 3.0)):
+        add_model(page, files("net.onnx", b.linear(("batch", 64), scale=scale)), version)
+        expect(page.get_by_role("heading", name=f"net:{version}")).to_be_visible()
+        measure(page)
+        expect(page.get_by_text("Completed")).to_be_visible(timeout=30_000)
+        expect(page.get_by_role("heading", name="How latency is spread")).to_be_visible()
+
+    with page.expect_download() as download:
+        page.get_by_role("link", name="Full JSON").click()
+    exported = json.loads(download.value.path().read_text())
+    assert len(exported["samples"]) == 120
+
+    page.goto("/#/runs")
+    boxes = page.get_by_role("checkbox")
+    expect(boxes).to_have_count(2)
+    for i in range(2):
+        boxes.nth(i).check()
+    page.get_by_role("button", name="Compare 2 runs").click()
+    expect(page.get_by_role("heading", name="Compare 2 runs")).to_be_visible()
+    expect(page.get_by_role("link", name="net:1")).to_be_visible()
+
+    # Changing a limit asks the server again.
+    with page.expect_response(re.compile("p50_pct=250")):
+        page.get_by_label("p50 may rise by %").fill("250")
+    expect(page.get_by_role("cell", name="+250%")).to_be_visible()
+
+
+def test_cancel_and_delete(page, files):
+    add_model(page, files("slow.onnx", b.slow()), "1", name="slow")
+    expect(page.get_by_role("heading", name="slow:1")).to_be_visible()
+    measure(page, "50000")
+    expect(page.get_by_role("progressbar")).to_be_visible(timeout=15_000)
+    page.get_by_role("button", name="Cancel run").click()
+    expect(page.get_by_text("This run was cancelled.")).to_be_visible(timeout=15_000)
+    page.on("dialog", lambda dialog: dialog.accept())
+    page.get_by_role("button", name="Delete run").click()
+    expect(page.get_by_role("heading", name="Runs")).to_be_visible()
+
+
+def test_names_from_a_model_file_are_shown_as_text(page, files):
+    model = b.linear((None, 4))
+    model.producer_name = "<img src=x onerror=alert(1)>"
+    add_model(page, files("odd.onnx", model), "1", name="odd")
+    expect(page.get_by_text("<img src=x onerror=alert(1)>")).to_be_visible()
+
+
+def test_narrow_screen_does_not_scroll_sideways(page):
+    page.set_viewport_size({"width": 360, "height": 700})
+    for path in ("models", "runs", "compare", "machine"):
+        page.goto(f"/#/{path}")
+        expect(page.locator("h1")).to_be_visible()
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), path

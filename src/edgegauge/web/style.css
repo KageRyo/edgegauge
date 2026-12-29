@@ -250,7 +250,7 @@ input[type="radio"] {
 input[type="file"] {
   padding: 5px 9px;
 }
-.fields label:has([type="file"]) {
+.fields .label:has([type="file"]) {
   grid-column: span 2;
 }
 .fields {
@@ -267,10 +267,13 @@ input[type="file"] {
 .choice input {
   margin-top: 2px;
 }
+.choice label {
+  font-size: 15px;
+}
 .choice small {
   grid-column: 2;
 }
-label small,
+.label small,
 .choice small {
   color: var(--ink-2);
   font-size: 13px;

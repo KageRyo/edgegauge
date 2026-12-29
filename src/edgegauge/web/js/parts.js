@@ -119,8 +119,18 @@ export function RunTable({ runs, selected, onSelect, showModel = true }) {
   `;
 }
 
+let fields = 0;
+
+/** The hint is linked to the input as a description, so that it does not become part of its name. */
 export function Field({ label, hint, ...input }) {
-  return html`<label>${label}<input ...${input} />${hint && html`<small>${hint}</small>`}</label>`;
+  const [id] = useState(() => `field-${++fields}`);
+  return html`
+    <div class="label">
+      <label for=${id}>${label}</label>
+      <input id=${id} aria-describedby=${hint ? `${id}-hint` : undefined} ...${input} />
+      ${hint && html`<small id=${`${id}-hint`}>${hint}</small>`}
+    </div>
+  `;
 }
 
 const OPTIMIZATION = { all: "All (default)", extended: "Extended", basic: "Basic", disabled: "Disabled" };
@@ -171,17 +181,19 @@ export function RunForm({ model, environment }) {
         <legend class="label" style=${{ marginBottom: "8px" }}>Run on</legend>
         ${environment.backends.map(
           (b) => html`
-            <label class="choice">
+            <div class="choice">
               <input
                 type="radio"
                 name="backend"
+                id=${`backend-${b.id}`}
+                aria-describedby=${`backend-${b.id}-hint`}
                 value=${b.id}
                 checked=${values.backend === b.id}
                 disabled=${Boolean(problem(b))}
                 onChange=${set("backend")}
               />
-              <span>${BACKENDS[b.id] ?? b.label}${problem(b) && " (not available)"}</span>
-              <small>
+              <label for=${`backend-${b.id}`}>${BACKENDS[b.id] ?? b.label}${problem(b) && " (not available)"}</label>
+              <small id=${`backend-${b.id}-hint`}>
                 ${problem(b) ??
                 (mostlyOnCpu(check(b.id))
                   ? `Most of this model still runs on the CPU: ${check(b.id).placement.CPU} of ${
@@ -191,7 +203,7 @@ export function RunForm({ model, environment }) {
                     ? environment.gpu?.name
                     : environment.cpu)}
               </small>
-            </label>
+            </div>
           `,
         )}
       </fieldset>

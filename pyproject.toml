@@ -54,7 +54,7 @@ dev = [
     "types-protobuf>=7.37.0.20261227",
     "types-psutil>=7.2.2.20261223",
 ]
-e2e = ["playwright>=1.49"]
+browser = ["playwright>=1.49"]
 
 [tool.uv]
 conflicts = [[{ extra = "cpu" }, { extra = "gpu" }]]
@@ -73,6 +73,7 @@ ignore = ["S603", "S101"]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["S"]
+"examples/**" = ["S310"]  # Every URL is a constant or typed in by the user.
 
 [tool.mypy]
 python_version = "3.11"
@@ -89,6 +90,6 @@ follow_imports = "skip"
 testpaths = ["tests"]
 addopts = "-ra"
 markers = [
-    "gpu: needs a working CUDA execution provider",
-    "browser: drives the web UI with Playwright",
+    "gpu: needs a working NVIDIA GPU",
+    "browser: needs Playwright and Chromium",
 ]
