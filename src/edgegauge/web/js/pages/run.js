@@ -189,7 +189,7 @@ function Results({ run }) {
       </section>
       <section class="panel stack-s">
         <h2>Resources over time</h2>
-        <p class="quiet small">The shaded part of each round is the measurement.</p>
+        <p class="quiet small">The shaded part of each round is the inference stage.</p>
         <div class="columns">
           <div><h3>CPU, cores busy</h3><${ResourceLine} timeline=${chart.timeline} field="cpu_cores" unit="cores" /></div>
           <div><h3>Process memory, MB</h3><${ResourceLine} timeline=${chart.timeline} field="rss_mb" unit="MB" /></div>

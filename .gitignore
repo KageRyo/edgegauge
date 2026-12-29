@@ -11,3 +11,6 @@ dist/
 data/
 *.onnx
 /test-results/
+
+# Private notes
+/local/
