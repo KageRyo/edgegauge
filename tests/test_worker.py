@@ -88,8 +88,9 @@ def test_phases_arrive_in_order(start):
 
 def test_memory_use_is_watched(start):
     with pytest.raises(EdgeGaugeError) as caught:
-        start(b.hungry(1.5), memory_mb=512, task="check")
+        start(b.hungry(1), memory_mb=512, task="check")
     assert caught.value.code == "memory_limit"
+    assert "was stopped" in caught.value.message
     assert not children()
 
 
@@ -97,7 +98,8 @@ def test_memory_use_is_watched(start):
 def test_the_kernel_refuses_memory_that_grows_faster_than_it_is_watched(start):
     with pytest.raises(EdgeGaugeError) as caught:
         start(b.hungry(16), memory_mb=512, task="check")
-    assert caught.value.code == "inference_failed"
+    assert caught.value.code == "memory_limit"
+    assert "smaller batch size" in caught.value.message
 
 
 def test_a_run_that_takes_too_long_is_stopped(start):

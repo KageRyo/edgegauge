@@ -116,7 +116,7 @@ def _load(backend: Any, path: str, config: RunConfig) -> Session:
     except BackendUnavailable:
         raise
     except Exception as error:
-        raise EdgeGaugeError("load_failed", _describe(error)) from error
+        raise _failure("load_failed", error) from error
 
 
 def _drive(
@@ -208,7 +208,7 @@ def check_model(task: dict[str, Any], emit: Emit) -> dict[str, Any]:
     try:
         outputs = session.run(feeds)
     except Exception as error:
-        raise EdgeGaugeError("inference_failed", _describe(error)) from error
+        raise _failure("inference_failed", error) from error
     return {"placement": session.placement(), "output_shapes": [list(o.shape) for o in outputs]}
 
 
@@ -257,6 +257,17 @@ TASKS: dict[str, Callable[[dict[str, Any], Emit], dict[str, Any]]] = {
     "runtime": describe_runtime,
     "inspect": inspect,
 }
+
+
+def _failure(code: str, error: Exception) -> EdgeGaugeError:
+    text = _describe(error)
+    if any(hint in text.lower() for hint in ("allocate memory", "bad_alloc", "bad allocation")):
+        return EdgeGaugeError(
+            "memory_limit",
+            "The model asked for more memory than it can have. Try a smaller batch size or smaller "
+            "dimensions. EDGEGAUGE_MAX_MEMORY_MB raises the limit for the CPU.",
+        )
+    return EdgeGaugeError(code, text)
 
 
 def _describe(error: BaseException) -> str:
