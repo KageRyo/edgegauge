@@ -6,11 +6,14 @@ WORKDIR /app
 COPY pyproject.toml uv.lock README.md LICENSE ./
 RUN uv sync --frozen --no-dev --no-install-project --extra "$EXTRA"
 COPY src ./src
-RUN uv sync --frozen --no-dev --no-editable --extra "$EXTRA"
+RUN uv build --wheel --out-dir /dist
 
 FROM python:3.13-slim-trixie
 RUN useradd --uid 10001 --create-home app && install -d -o app -g app /data
+# The dependencies are a layer of their own: 4 GB for the GPU that a code change must not rewrite.
 COPY --from=build /app/.venv /app/.venv
+RUN --mount=type=bind,from=build,source=/dist,target=/dist \
+    pip --python /app/.venv/bin/python install --no-cache-dir --no-deps /dist/*.whl
 # A container has to listen on all interfaces. EdgeGauge refuses that until EDGEGAUGE_ALLOW_REMOTE
 # is set, which compose.yaml does next to the setting that publishes the port on 127.0.0.1 only.
 ENV PATH=/app/.venv/bin:$PATH \

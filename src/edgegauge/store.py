@@ -14,7 +14,7 @@ from typing import Any
 from edgegauge.errors import EdgeGaugeError, not_found
 from edgegauge.schemas import ModelRecord, RunConfig, RunRecord, RunStatus
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 SCHEMA = """
 CREATE TABLE models (
     id TEXT PRIMARY KEY,
