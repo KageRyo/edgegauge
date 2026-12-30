@@ -25,7 +25,7 @@ flowchart LR
 | `inspect_model.py` | Static checks of an untrusted file before a runtime sees it |
 | `inputs.py`, `stats.py`, `compare.py` | Pure functions: input data, statistics, verdicts |
 | `backends/` | The interface to an inference runtime, and its implementations for ONNX Runtime and TensorRT |
-| `web/` | Static files. Preact and the B612 font are included, nothing is loaded from the internet |
+| `web/` | Static files with Preact and system fonts. Nothing is loaded from the internet |
 
 The server process never imports ONNX Runtime or TensorRT. Only workers do.
 

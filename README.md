@@ -8,7 +8,7 @@ EdgeGauge measures ONNX models on your own hardware, keeps every result, and tel
 
 [中文說明](README.zh-TW.md)
 
-![Comparison of a 32-bit and an 8-bit model: a needle on the gauge, the verdict and all metrics](docs/images/compare.png)
+![Comparison of a 32-bit and an 8-bit model: the result, and for each metric the values, the change, the allowed limit and every round](docs/images/compare.png)
 
 ## Quick start
 
@@ -202,4 +202,4 @@ After a change to the API, run `uv run --no-sync python scripts/write_openapi.py
 
 ## License
 
-[MIT](LICENSE). Included files keep their own licenses: [Preact and htm](src/edgegauge/web/vendor/htm-preact.LICENSE), [B612 font](src/edgegauge/web/vendor/b612.LICENSE).
+[MIT](LICENSE). The included [Preact and htm](src/edgegauge/web/vendor/htm-preact.LICENSE) keep their own licenses.
