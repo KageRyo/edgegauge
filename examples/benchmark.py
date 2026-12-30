@@ -113,7 +113,7 @@ def report(folder: Path) -> str:
             s["resources"]["memory"]["peak_mb"],
             cpu["cores_used"],
         ]
-        load, difference = gpu.get("utilization_mean_pct"), s["cpu_difference"]
+        load, difference = gpu.get("utilization_mean_pct"), s.get("cpu_difference")
         cells = [
             f"[{run['model_version']}]({run['model_version']}-{run['config']['backend']}.json)",
             BACKENDS[run["config"]["backend"]],

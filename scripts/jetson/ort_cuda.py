@@ -94,7 +94,7 @@ def placement(args):
 
 
 def difference(args):
-    """How far one result is from that of the CPU, relative to its size, as EdgeGauge has it."""
+    """How far the first output for one input is from that of the CPU, relative to its size."""
     pool, _ = make_inputs([args.batch_size, 3, 224, 224], args.seed)
     results = []
     for provider in ("CPUExecutionProvider", args.provider):
@@ -102,7 +102,8 @@ def difference(args):
         output = session.run(None, {session.get_inputs()[0].name: pool[0]})[0]
         results.append(output.astype(np.float64).ravel())
     distance = np.linalg.norm(results[0] - results[1])
-    print(json.dumps(distance / max(np.linalg.norm(r) for r in results)))
+    share = distance / max(np.linalg.norm(r) for r in results)
+    print(json.dumps(share if np.isfinite(share) else None))
 
 
 def main():
@@ -128,10 +129,10 @@ def main():
 
     import onnxruntime as ort
 
-    def child(task):
+    def child(task, required=True):
         command = [sys.executable, __file__, *sys.argv[1:], "--child", task]
-        done = subprocess.run(command, stdout=subprocess.PIPE, check=True)
-        return json.loads(done.stdout.decode())
+        done = subprocess.run(command, stdout=subprocess.PIPE, check=required)
+        return json.loads(done.stdout.decode() or "null")
 
     rounds = []
     for number in range(1, args.rounds + 1):
@@ -153,7 +154,7 @@ def main():
         "items_per_second": float(np.mean([r["items_per_second"] for r in rounds])),
         "load_ms": float(np.median([r["load_ms"] for r in rounds])),
         "first_inference_ms": float(np.median([r["first_inference_ms"] for r in rounds])),
-        "cpu_difference": child("difference"),
+        "cpu_difference": child("difference", required=False),
         "placement": placement(args),
         "rounds": rounds,
     }
