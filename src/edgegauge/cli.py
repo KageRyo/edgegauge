@@ -256,8 +256,12 @@ def list_runs(
     if not runs:
         out.print("No runs yet. Start one with: edgegauge run MODEL")
         return
-    table = Table("Run", "Model", "Backend", "Batch", "Clients", "Status", "p50 ms", "items/s")
-    table.columns[0].no_wrap = table.columns[5].no_wrap = True
+    titles = ("Run", "Model", "Backend", "Batch", "Clients", "Status", "p50 ms", "items/s")
+    table = Table(*titles, box=None, padding=(0, 2, 0, 0))
+    # In a narrow terminal only the model name breaks, and nothing is cut off.
+    for column in table.columns:
+        column.no_wrap = column.header != "Model"
+        column.overflow = "fold"
     for r in runs:
         p50 = items = ""
         if r.summary:
