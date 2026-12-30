@@ -2,7 +2,7 @@
 
 Tested on one board: a **Jetson Nano 2 GB** with JetPack 4.6.1 (L4T 32.7.1, Ubuntu 18.04, CUDA 10.2, TensorRT 8.2.1). Newer boards and JetPack versions have not been tried.
 
-Everything goes into one folder. No system package is installed or changed, and `sudo` is not needed.
+No system package is installed or changed, and `sudo` is not needed. uv keeps its Python and downloaded packages in your home folder.
 
 ## What works on this board
 
