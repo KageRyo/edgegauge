@@ -46,7 +46,7 @@ MobileNetV2, one image per inference, 500 iterations per round. [Raw data](../re
 - **Lower precision does not help TensorRT here.** All three versions take 0.60 to 0.62 ms, and the GPU is busy for 28 to 51% of the time. The rest is starting the work and copying one image, and that does not get shorter.
 - CUDA needs about 6 times as long to load as the CPU, and its first inference takes 255 ms. A service that starts on demand would feel that more than the time per image.
 - One of the five CUDA rounds of `fp32` took 1.52 ms, the others 1.25 to 1.30 ms. This PC switches between two speeds, see [the same model twice](#the-same-model-twice).
-- The results are right: on the GPU backends the outputs of the 32-bit and 16-bit models are within 0.3% of those of the CPU. `int8-qdq` is 18% off with CUDA and 20% with TensorRT, because each backend rounds differently in every layer. [How this is checked](methodology.md#are-the-results-right)
+- The outputs on the GPU agree with those of the CPU to within 0.3% for the 32-bit and 16-bit models. For `int8-qdq` they are 18% off with CUDA and 20% with TensorRT, probably because every backend rounds differently in every layer. [How this is checked](methodology.md#are-the-results-right)
 
 ![Three backends compared for the 32-bit model](images/compare-backends.png)
 
@@ -152,7 +152,7 @@ What does EdgeGauge say when a model is compared with itself? The right answers 
 | Separate runs, twice the limits | 24 | 8 | 16 | 0 |
 | `edgegauge gate`, alternating rounds | 8 | 7 | 1 | 0 |
 
-The first line was the rule until this test. The second is the rule now. To decide about a small difference, use `gate`.
+EdgeGauge therefore asks for twice the limits when runs were measured separately. To decide about a small difference, use `gate`.
 
 Two of the four TensorRT comparisons by `gate` still show 5 and 6% between equal models with rounds that agree. Each side builds its own engine, and two builds are not always equally fast.
 
