@@ -1,14 +1,30 @@
 """Registration and execution with real worker processes."""
 
+import copy
 import io
 import time
+from pathlib import Path
 
 import builders as b
 import pytest
 
+from edgegauge import service as module
 from edgegauge.errors import EdgeGaugeError
 from edgegauge.schemas import RunStatus, Thresholds
 from edgegauge.service import Executor, Service
+from edgegauge.supervisor import Cancelled, run_worker
+
+
+def register_quietly(service, register):
+    """Register without the backends that a test has switched on."""
+    environment = service._environment
+    only_cpu = [b for b in environment["backends"] if b["id"] == "cpu"]
+    service._environment = {**environment, "backends": only_cpu}
+    original, module.run_worker = module.run_worker, run_worker
+    try:
+        return register(b.linear()).id
+    finally:
+        service._environment, module.run_worker = environment, original
 
 
 def code(call, *args, **kwargs):
@@ -232,6 +248,61 @@ def test_looking_for_backends_waits_for_a_running_benchmark(settings, service, m
     with service.exclusive():
         assert code(lambda: other.environment(timeout=0.1)) == "benchmark_running"
     assert other.environment(timeout=0.1) == {"backends": []}
+
+
+@pytest.fixture
+def compiler(service, cpu_environment, monkeypatch):
+    """Lets the CPU play TensorRT: a build step that writes a file, and rounds that need it."""
+    environment = copy.deepcopy(cpu_environment)
+    next(b for b in environment["backends"] if b["id"] == "tensorrt")["available"] = True
+    service._environment = environment
+    seen = []
+
+    def work(task, **options):
+        seen.append(task["task"])
+        engine = Path(task.get("output", task["path"]))
+        assert engine.parent == service.settings.engines_dir
+        if task["task"] == "build":
+            engine.write_bytes(Path(task["path"]).read_bytes())
+            if options["should_stop"]():
+                raise Cancelled
+            return {"build_ns": 5_000_000, "engine_mb": 1.5}, {"memory": {"peak_mb": 10.0}}
+        config = {**task["config"], "backend": "cpu"}
+        return run_worker({**task, "config": config}, **{**options, "gpu": False})
+
+    monkeypatch.setattr("edgegauge.service.run_worker", work)
+    return seen
+
+
+def test_an_engine_is_built_once_and_removed(service, register, fast_config, settings, compiler):
+    model = service.store.get_model(register_quietly(service, register))
+    run = service.submit(model.id, fast_config(backend="tensorrt", rounds=3))
+    service.execute()
+    done = service.store.get_run(run.id)
+    assert done.status is RunStatus.COMPLETED
+    assert compiler == ["build", "round", "round", "round"]
+    assert done.summary["build"] == {"ms": 5.0, "engine_mb": 1.5, "peak_memory_mb": 10.0}
+    assert done.environment["effective_threads"] is None
+    assert list(settings.engines_dir.iterdir()) == []
+
+
+def test_cancelling_a_build_stops_the_run(service, register, fast_config, settings, compiler):
+    model = service.store.get_model(register_quietly(service, register))
+    run = service.submit(model.id, fast_config(backend="tensorrt"))
+    cancel = service.store.cancel_requested
+    service.store.cancel_requested = lambda _: True
+    service.execute()
+    service.store.cancel_requested = cancel
+    assert service.store.get_run(run.id).status is RunStatus.CANCELLED
+    assert compiler == ["build"]
+    assert list(settings.engines_dir.iterdir()) == []
+
+
+def test_settings_of_another_runtime_are_refused(service, register, fast_config, compiler):
+    model = register_quietly(service, register)
+    for setting in ({"intra_op_threads": 2}, {"graph_optimization": "basic"}):
+        config = fast_config(backend="tensorrt", **setting)
+        assert code(service.submit, model, config) == "unused_setting"
 
 
 def test_interrupting_leaves_no_running_run(service, register, fast_config):

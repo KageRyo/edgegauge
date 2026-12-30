@@ -55,6 +55,7 @@ _METRICS: tuple[tuple[str, str, str, bool, tuple[str, ...], tuple[str, ...], str
         ("items_per_second",),
         "throughput_pct",
     ),
+    ("build", "Engine build", "ms", True, ("build", "ms"), ("build_ms",), None),
     ("load", "Model load", "ms", True, ("load_ms", "median"), ("load_ms",), None),
     (
         "memory",
@@ -108,6 +109,8 @@ def _compare(
         _metric(base.summary or {}, cand.summary or {}, thresholds, spec, judge=not blockers)
         for spec in _METRICS
     ]
+    # Only some backends have an engine to build.
+    metrics = [m for m in metrics if m["key"] != "build" or m["baseline"] or m["candidate"]]
     if blockers:
         verdict = NOT_COMPARABLE
     else:
@@ -149,10 +152,10 @@ def _differences(
         factors += differs(label, getattr(base.config, key), getattr(cand.config, key))
 
     base_env, cand_env = base.environment or {}, cand.environment or {}
-    base_runtime, cand_runtime = base_env.get("runtime", {}), cand_env.get("runtime", {})
-    factors += differs(
-        "ONNX Runtime", base_runtime.get("onnxruntime"), cand_runtime.get("onnxruntime")
-    )
+    base_runtime, cand_runtime = _runtime(base), _runtime(cand)
+    # ONNX Runtime against TensorRT is already covered by the backend.
+    if base_runtime.rpartition(" ")[0] == cand_runtime.rpartition(" ")[0]:
+        factors += differs("runtime version", base_runtime, cand_runtime)
     if factors > 1:
         notes.append(
             "More than one thing changed, so the difference cannot be traced to one of them."
@@ -180,6 +183,15 @@ def _differences(
         if differs(label, getattr(base.config, key), getattr(cand.config, key)):
             notes.append(f"The number of {label} differs.")
     return changed, blockers, notes
+
+
+def _runtime(run: RunRecord) -> str:
+    environment = run.environment or {}
+    for backend in environment.get("backends", []):
+        if backend["id"] == run.config.backend and "version" in backend:
+            return str(backend["version"])
+    # Runs from before there was more than one runtime
+    return f"ONNX Runtime {environment.get('runtime', {}).get('onnxruntime')}"
 
 
 def _signature(model: ModelRecord) -> list[tuple[str, str]]:

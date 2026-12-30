@@ -7,6 +7,7 @@ server, a run can be cancelled by ending the process, and every round starts equ
 
 from __future__ import annotations
 
+import contextlib
 import gc
 import io
 import itertools
@@ -24,7 +25,7 @@ import numpy as np
 import psutil
 
 from edgegauge import inputs as data
-from edgegauge.backends import BackendUnavailable, Session, get_backend
+from edgegauge.backends import BackendUnavailable, CompilingBackend, Session, get_backend
 from edgegauge.errors import EdgeGaugeError
 from edgegauge.schemas import RunConfig, TensorSpec
 
@@ -56,7 +57,7 @@ def run_round(task: dict[str, Any], emit: Emit) -> dict[str, Any]:
     before_load = process.memory_info().rss
     emit({"event": "phase", "phase": "loading"})
     started = time.perf_counter_ns()
-    session = _load(backend, task["path"], config)
+    session = _load(backend, Path(task["path"]), config)
     load_ns = time.perf_counter_ns() - started
     after_load = process.memory_info().rss
 
@@ -113,10 +114,13 @@ def make_pool(specs: list[TensorSpec], config: RunConfig) -> list[data.Feeds]:
     ]
 
 
-def _load(backend: Any, path: str, config: RunConfig) -> Session:
+def _load(backend: Any, path: Path | bytes, config: RunConfig) -> Session:
     try:
         session: Session = backend.load(
-            Path(path), threads=config.intra_op_threads, optimization=config.graph_optimization
+            path,
+            threads=config.intra_op_threads,
+            optimization=config.graph_optimization,
+            clients=config.concurrency,
         )
         return session
     except BackendUnavailable:
@@ -196,19 +200,51 @@ def _decode(payload: list[bytes]) -> list[np.ndarray[Any, Any]]:
     return [np.load(io.BytesIO(item), allow_pickle=False) for item in payload]
 
 
+def build_engine(task: dict[str, Any], emit: Emit) -> dict[str, Any]:
+    """Compile the model for this device and write the result to `output`."""
+    config = RunConfig.model_validate(task["config"])
+    specs = [TensorSpec.model_validate(s) for s in task["inputs"]]
+    backend = get_backend(config.backend)
+    backend.prepare()
+    emit({"event": "phase", "phase": "building"})
+    started = time.perf_counter_ns()
+    engine = _build(backend, Path(task["path"]), specs, config)
+    build_ns = time.perf_counter_ns() - started
+    Path(task["output"]).write_bytes(engine)
+    return {"build_ns": build_ns, "engine_mb": len(engine) / MIB}
+
+
+def _build(backend: Any, path: Path, specs: list[TensorSpec], config: RunConfig) -> bytes:
+    shapes = data.resolve_shapes(specs, config.dims, config.batch_size)
+    names = [s.name for s in specs]
+    try:
+        engine: bytes = backend.build(path, dict(zip(names, shapes, strict=True)))
+        return engine
+    except BackendUnavailable:
+        raise
+    except Exception as error:
+        raise _failure("build_failed", error) from error
+
+
 def check_model(task: dict[str, Any], emit: Emit) -> dict[str, Any]:
     """Run one inference to prove that this model works on this backend."""
     config = RunConfig.model_validate(task["config"])
     specs = [TensorSpec.model_validate(s) for s in task["inputs"]]
     backend = get_backend(config.backend)
     backend.prepare()
-    session = _load(backend, task["path"], config)
+    path = Path(task["path"])
+    compiles = isinstance(backend, CompilingBackend)
+    session = _load(backend, _build(backend, path, specs, config) if compiles else path, config)
     feeds = make_pool(specs, config)[0]
     try:
         session.run(feeds)
     except Exception as error:
         raise _failure("inference_failed", error) from error
-    return {"placement": session.placement()}
+    operators = session.placement()
+    return {
+        "placement": {device: sum(found.values()) for device, found in operators.items()},
+        "operators": operators,
+    }
 
 
 def probe_backend(task: dict[str, Any], emit: Emit) -> dict[str, Any]:
@@ -219,7 +255,7 @@ def probe_backend(task: dict[str, Any], emit: Emit) -> dict[str, Any]:
         return {"available": False, "reason": str(error)}
     except Exception as error:
         return {"available": False, "reason": _describe(error)}
-    return {"available": True, "reason": ""}
+    return {"available": True, "reason": "", "version": backend.version()}
 
 
 def describe_runtime(task: dict[str, Any], emit: Emit) -> dict[str, Any]:
@@ -250,6 +286,7 @@ def inspect(task: dict[str, Any], emit: Emit) -> dict[str, Any]:
 
 
 TASKS: dict[str, Callable[[dict[str, Any], Emit], dict[str, Any]]] = {
+    "build": build_engine,
     "round": run_round,
     "check": check_model,
     "probe": probe_backend,
@@ -260,7 +297,8 @@ TASKS: dict[str, Callable[[dict[str, Any], Emit], dict[str, Any]]] = {
 
 def _failure(code: str, error: Exception) -> EdgeGaugeError:
     text = _describe(error)
-    if any(hint in text.lower() for hint in ("allocate memory", "bad_alloc", "bad allocation")):
+    hints = ("allocate memory", "bad_alloc", "bad allocation", "out_of_memory")
+    if any(hint in text.lower() for hint in hints):
         return EdgeGaugeError(
             "memory_limit",
             "The model asked for more memory than it can have. Try a smaller batch size or smaller "
@@ -280,6 +318,10 @@ def _limit_memory(limit_mb: int | None) -> None:
         return
     import resource
 
+    # If the whole machine runs out of memory, the kernel should end this process and not a
+    # service that happens to run next to it.
+    with contextlib.suppress(OSError):
+        Path("/proc/self/oom_score_adj").write_text("1000", encoding="ascii")
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     if limit_mb:
         limit = (limit_mb + 2048) * MIB

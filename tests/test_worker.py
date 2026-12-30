@@ -65,8 +65,8 @@ class FakeBackend:
     def prepare(self):
         pass
 
-    def load(self, model, *, threads, optimization):
-        self.options = (threads, optimization)
+    def load(self, model, *, threads, optimization, clients):
+        self.options = (threads, optimization, clients)
         return self
 
     def run(self, feeds):
@@ -97,7 +97,7 @@ def test_warm_up_threads_and_optimization_are_applied(fake_round):
     backend, _ = fake_round(
         0, warmup=7, iterations=20, intra_op_threads=3, graph_optimization="basic"
     )
-    assert backend.options == (3, "basic")
+    assert backend.options == (3, "basic", 1)
     assert backend.calls == 7 + 20 + 20  # Warm-up, inference stage, end-to-end stage
 
 

@@ -51,6 +51,8 @@ class BackendCheck(BaseModel):
     message: str = ""
     # Number of graph nodes per execution provider. A "GPU" run can still place nodes on the CPU.
     placement: dict[str, int] = {}
+    # The same nodes by operator, which explains why some of them stay on the CPU.
+    operators: dict[str, dict[str, int]] = {}
 
 
 class ModelRecord(BaseModel):

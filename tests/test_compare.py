@@ -114,6 +114,29 @@ def test_two_changes_at_once_are_pointed_out():
     assert any("More than one thing" in note for note in result["notes"])
 
 
+def with_runtime(record, backend, version, *, build_ms=None):
+    record.environment["backends"] = [{"id": backend, "version": version}]
+    record.config.backend = backend
+    record.summary["build"] = build_ms and {"ms": build_ms}
+    return record
+
+
+def test_only_the_runtime_that_was_used_counts_as_a_change():
+    old = with_runtime(run(10), "tensorrt", "TensorRT 8.2.1", build_ms=900)
+    new = with_runtime(run(20), "tensorrt", "TensorRT 10.16", build_ms=500)
+    result = compare(old, new)
+    assert [c["factor"] for c in result["changed"]] == ["runtime version"]
+    build = next(m for m in result["metrics"] if m["key"] == "build")
+    assert (build["baseline"], build["candidate"], build["verdict"]) == (900, 500, None)
+
+    other = with_runtime(run(20), "cuda", "ONNX Runtime 1.32.0")
+    assert [c["factor"] for c in compare(new, other)["changed"]] == ["backend"]
+    # Neither of these has an engine to build, and a run from an older EdgeGauge says less.
+    result = compare(run(20), with_runtime(run(20), "cpu", "ONNX Runtime 1.0"))
+    assert result["changed"] == []
+    assert "build" not in [m["key"] for m in result["metrics"]]
+
+
 def test_unfinished_runs_cannot_be_compared():
     waiting = run(10, model="b").model_copy(update={"status": RunStatus.QUEUED})
     with pytest.raises(EdgeGaugeError) as caught:

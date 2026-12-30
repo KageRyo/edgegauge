@@ -44,12 +44,15 @@ export function Status({ run }) {
   `;
 }
 
-/** Bar that shows on which device the nodes of a model really run. */
-export function Placement({ placement }) {
+/** Bar that shows on which device the nodes of a model really run, and which operators they are. */
+export function Placement({ placement, operators = {} }) {
   const total = Object.values(placement).reduce((a, b) => a + b, 0);
   if (!total) return null;
-  const parts = ["CUDA", "CPU"].filter((k) => placement[k]);
-  const color = { CUDA: "var(--series-2)", CPU: "var(--series-1)" };
+  const parts = ["TensorRT", "CUDA", "CPU"].filter((k) => placement[k]);
+  const color = { TensorRT: "var(--series-2)", CUDA: "var(--series-2)", CPU: "var(--series-1)" };
+  // TensorRT joins operators into layers of its own.
+  const unit = placement.TensorRT ? "layers" : "nodes";
+  const kinds = parts.filter((k) => Object.keys(operators[k] ?? {}).length);
   return html`
     <div class="row small">
       <div class="split" aria-hidden="true">
@@ -57,8 +60,17 @@ export function Placement({ placement }) {
           (k) => html`<span style=${{ width: `${(placement[k] / total) * 100}%`, background: color[k] }}></span>`,
         )}
       </div>
-      ${parts.map((k) => html`<span>${placement[k]} of ${total} nodes on ${k === "CPU" ? "the CPU" : "the GPU"}</span>`)}
+      ${parts.map((k) => html`<span>${placement[k]} of ${total} ${unit} on ${k === "CPU" ? "the CPU" : "the GPU"}</span>`)}
     </div>
+    ${kinds.length > 0 &&
+    html`<details class="small">
+      <summary>Which ${unit}</summary>
+      ${kinds.map(
+        (k) => html`<p class="measure">
+          ${k === "CPU" ? "CPU" : "GPU"}: ${Object.entries(operators[k]).map(([name, n]) => `${n} ${name}`).join(", ")}
+        </p>`,
+      )}
+    </details>`}
   `;
 }
 
@@ -156,6 +168,8 @@ export function RunForm({ model, environment }) {
     graph_optimization: "all",
   });
   const set = (key) => (event) => setValues({ ...values, [key]: event.target.value });
+  // These belong to ONNX Runtime. TensorRT decides both while it builds the engine.
+  const tunable = values.backend !== "tensorrt";
   const numeric = (key, label, hint, limits) => html`
     <${Field} label=${label} hint=${hint} type="number" required value=${values[key]} onInput=${set(key)} ...${limits} />
   `;
@@ -165,6 +179,7 @@ export function RunForm({ model, environment }) {
     const { backend, graph_optimization, ...numbers } = values;
     const config = { backend, graph_optimization };
     for (const [key, value] of Object.entries(numbers)) config[key] = Number(value);
+    if (!tunable) Object.assign(config, { graph_optimization: "all", intra_op_threads: 0 });
     try {
       const run = await request("POST", "/runs", { model: model.id, config });
       go(`/runs/${run.id}`);
@@ -227,13 +242,14 @@ export function RunForm({ model, environment }) {
         <div class="fields">
           ${numeric("warmup", "Warm-up", "Not measured, per round", { min: 0, max: 10000 })}
           ${numeric("seed", "Seed", "Same seed, same input data", { min: 0, max: 4294967295 })}
-          ${numeric("intra_op_threads", "Threads", "Per inference, 0 is automatic", { min: 0, max: 256 })}
+          ${tunable &&
+          html`${numeric("intra_op_threads", "Threads", "Per inference, 0 is automatic", { min: 0, max: 256 })}
           <label>
             Graph optimization
             <select value=${values.graph_optimization} onChange=${set("graph_optimization")}>
               ${Object.entries(OPTIMIZATION).map(([k, text]) => html`<option value=${k}>${text}</option>`)}
             </select>
-          </label>
+          </label>`}
         </div>
       </details>
       <${Problem} error=${error} />

@@ -40,7 +40,7 @@ export const shape = (dims) => (dims ? `[${dims.join(", ")}]` : "not declared");
 
 export const plural = (count, word) => `${count.toLocaleString("en-US")} ${word}${count === 1 ? "" : "s"}`;
 
-export const BACKENDS = { cpu: "CPU", cuda: "CUDA" };
+export const BACKENDS = { cpu: "CPU", cuda: "CUDA", tensorrt: "TensorRT" };
 
 /**
  * The command that repeats a run, with every option spelled out so later defaults cannot change it.

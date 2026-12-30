@@ -82,7 +82,7 @@ packages = ["edgegauge"]
 mypy_path = "src"
 
 [[tool.mypy.overrides]]
-module = ["onnxruntime.*", "onnx.*", "pynvml.*"]
+module = ["onnxruntime.*", "onnx.*", "pynvml.*", "tensorrt.*"]
 ignore_missing_imports = true
 follow_imports = "skip"
 

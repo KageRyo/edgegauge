@@ -852,6 +852,17 @@
             "type": "object",
             "title": "Placement",
             "default": {}
+          },
+          "operators": {
+            "additionalProperties": {
+              "additionalProperties": {
+                "type": "integer"
+              },
+              "type": "object"
+            },
+            "type": "object",
+            "title": "Operators",
+            "default": {}
           }
         },
         "type": "object",

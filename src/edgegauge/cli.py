@@ -127,11 +127,12 @@ def show_environment(as_json: JsonFlag = False) -> None:
     if found["cpu_limit"]:
         cores += f", limited to {found['cpu_limit']}"
     out.print(f"{found['cpu']} ({cores}), {found['memory_gb']} GB RAM, {found['os']}")
-    runtime = found["runtime"]
-    out.print(f"ONNX Runtime {runtime['onnxruntime']} ({runtime['onnxruntime_package']})")
+    if found["power_mode"]:
+        out.print(f"Power mode {found['power_mode']}", highlight=False)
     for backend in found["backends"]:
         mark = "[green]available[/]" if backend["available"] else "[yellow]not available[/]"
-        out.print(f"{backend['id']:<6}{mark}  {escape(backend['reason'])}", highlight=False)
+        note = escape(backend["reason"] or backend.get("version", ""))
+        out.print(f"{backend['id']:<9} {mark}  {note}", highlight=False)
 
 
 # Models
@@ -688,8 +689,9 @@ def _print_run(run: RunRecord) -> None:
         numbers = (values.get(k) for k in ("p50", "p95", "p99", "mean", "max"))
         table.add_row(label, *(_number(v) for v in (*numbers, items)))
     out.print(table)
-    resources = summary["resources"]
+    resources, build = summary["resources"], summary.get("build")
     lines = [
+        *([("Engine build", f"{build['ms'] / 1000:.1f} s")] if build else []),
         ("Model load", f"{_number(summary['load_ms']['median'])} ms"),
         ("First inference", f"{_number((summary['first_inference_ms'] or {}).get('median'))} ms"),
         ("Errors", f"{summary['errors']['count']} of {summary['errors']['total']}"),
@@ -698,6 +700,9 @@ def _print_run(run: RunRecord) -> None:
     ]
     if resources["gpu"] and resources["gpu"]["utilization_mean_pct"] is not None:
         lines.append(("GPU", f"{resources['gpu']['utilization_mean_pct']:.0f}% (whole device)"))
+    hottest = [r["temperature_max_c"] for r in resources.values() if r and "temperature_max_c" in r]
+    if known := [t for t in hottest if t is not None]:
+        lines.append(("Temperature", f"{max(known):.0f} °C at most"))
     for label, value in lines:
         out.print(f"{label:<16}{value}", highlight=False)
     for warning in summary["warnings"]:
@@ -713,8 +718,14 @@ def _print_model(model: ModelRecord) -> None:
             out.print(f"{role:<8} {s.name}: {s.dtype} {shape}", highlight=False, markup=False)
     for check in model.checks:
         if check.ok:
-            nodes = ", ".join(f"{count} on {name}" for name, count in check.placement.items())
-            out.print(f"{check.backend:<8} [green]works[/], nodes: {nodes}", highlight=False)
+            out.print(f"{check.backend:<8} [green]works[/]", highlight=False)
+            for device, count in check.placement.items():
+                kinds = check.operators.get(device, {})
+                shown = ", ".join(f"{n} {kind}" for kind, n in list(kinds.items())[:6])
+                more = ", ..." if len(kinds) > 6 else ""
+                unit = "layers" if device == "TensorRT" else "nodes"
+                text = f"{'':<8} {count} {unit} on {device}: {shown}{more}"
+                out.print(text, highlight=False, markup=False)
         else:
             message = escape(check.message)
             out.print(f"{check.backend:<8} [red]failed[/]: {message}", highlight=False)

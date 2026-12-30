@@ -63,6 +63,7 @@ export function RunPage({ id }) {
 const PHASES = {
   starting: "Starting a fresh process",
   preparing: "Creating the input data",
+  building: "Building the engine for this GPU",
   loading: "Loading the model",
   warmup: "Warming up",
   measuring: "Measuring inference",
@@ -80,7 +81,7 @@ function Progress({ run }) {
     </p>`;
   return html`
     <div class="stack-s" role="status">
-      <p>${PHASES[p.phase] ?? p.phase}, round ${p.round} of ${p.rounds}</p>
+      <p>${PHASES[p.phase] ?? p.phase}${p.phase !== "building" && `, round ${p.round} of ${p.rounds}`}</p>
       <div class="progress" role="progressbar" aria-valuenow=${p.percent} aria-valuemin="0" aria-valuemax="100">
         <div style=${{ width: `${p.percent}%` }}></div>
       </div>
@@ -92,12 +93,15 @@ function Figure({ label, value, note }) {
   return html`<div class="figure"><dt>${label}</dt><dd>${value}</dd>${note && html`<p>${note}</p>`}</div>`;
 }
 
+const known = (value) => Number.isFinite(value);
+
 function Results({ run }) {
   const { data: chart } = useResource(`/runs/${run.id}/chart`);
   const s = run.summary;
   const { inference, end_to_end: total } = s.latency_ms;
   const { cpu, memory, gpu } = s.resources;
   const domain = rulerDomain([run], total ? [total.p50, total.p99] : []);
+  const hottest = Math.max(...[cpu, gpu].map((r) => r?.temperature_max_c).filter(known));
   return html`
     ${s.warnings.length > 0 &&
     html`<${Notice} kind="warning">${s.warnings.map((w) => html`<p>${w.message}</p>`)}<//>`}
@@ -142,6 +146,12 @@ function Results({ run }) {
         </table>
       </div>
       <dl class="figures">
+        ${s.build &&
+        html`<${Figure}
+          label="Engine build"
+          value=${html`${number(s.build.ms / 1000)} <small>s</small>`}
+          note=${`Once per run, ${number(s.build.engine_mb)} MB`}
+        />`}
         <${Figure}
           label="Model load"
           value=${ms(s.load_ms.median)}
@@ -163,13 +173,16 @@ function Results({ run }) {
         html`<${Figure}
             label="GPU load"
             value=${percent(gpu.utilization_mean_pct)}
-            note="Whole device, sampled"
+            note=${gpu.clock_mean_mhz ? `Whole device, at ${number(gpu.clock_mean_mhz)} MHz` : "Whole device, sampled"}
           />
-          <${Figure}
+          ${gpu.memory_peak_mb !== null &&
+          html`<${Figure}
             label="GPU memory"
             value=${megabytes(gpu.memory_peak_mb)}
             note=${`Whole device, ${megabytes(gpu.memory_before_mb)} before`}
           />`}
+          ${known(gpu.power_mean_w) && html`<${Figure} label="GPU power" value=${html`${number(gpu.power_mean_w)} <small>W</small>`} note="Whole device, average" />`}`}
+        ${known(hottest) && html`<${Figure} label="Temperature" value=${html`${Math.round(hottest)} <small>°C</small>`} note="Highest while measuring" />`}
       </dl>
     </section>
 
@@ -196,8 +209,13 @@ function Results({ run }) {
           ${gpu &&
           html`
             <div><h3>GPU load, %</h3><${ResourceLine} timeline=${chart.timeline} field="gpu_pct" unit="%" /></div>
-            <div><h3>GPU memory, MB</h3><${ResourceLine} timeline=${chart.timeline} field="gpu_mem_mb" unit="MB" /></div>
+            ${gpu.memory_peak_mb !== null &&
+            html`<div><h3>GPU memory, MB</h3><${ResourceLine} timeline=${chart.timeline} field="gpu_mem_mb" unit="MB" /></div>`}
+            ${known(gpu.temperature_max_c) &&
+            html`<div><h3>GPU temperature, °C</h3><${ResourceLine} timeline=${chart.timeline} field="gpu_temp_c" unit="°C" /></div>`}
           `}
+          ${known(cpu.temperature_max_c) &&
+          html`<div><h3>CPU temperature, °C</h3><${ResourceLine} timeline=${chart.timeline} field="cpu_temp_c" unit="°C" /></div>`}
         </div>
       </section>
     `}
@@ -255,8 +273,9 @@ function Setup({ run }) {
           ${run.rerun_of && html`<dt>Repeats</dt><dd><a href=${`#/runs/${run.rerun_of}`}>${run.rerun_of}</a></dd>`}
           <dt>Warm-up</dt><dd>${plural(c.warmup, "inference")} per round</dd>
           <dt>Seed</dt><dd>${c.seed}</dd>
-          <dt>Threads</dt><dd>${c.intra_op_threads || (e?.effective_threads ? `${e.effective_threads}, from the CPU limit` : "ONNX Runtime default")}</dd>
-          <dt>Graph optimization</dt><dd>${c.graph_optimization}</dd>
+          ${c.backend !== "tensorrt" &&
+          html`<dt>Threads</dt><dd>${c.intra_op_threads || (e?.effective_threads ? `${e.effective_threads}, from the CPU limit` : "ONNX Runtime default")}</dd>
+          <dt>Graph optimization</dt><dd>${c.graph_optimization}</dd>`}
           ${Object.entries(c.dims).map(([k, v]) => html`<dt>${k}</dt><dd>${v}</dd>`)}
           ${Object.entries(c.input_ranges).map(([k, v]) => html`<dt>Range of ${k}</dt><dd>${v[0]} to ${v[1]}</dd>`)}
           ${run.input_digest && html`<dt>Input data</dt><dd><code>${run.input_digest.slice(0, 16)}</code></dd>`}
@@ -266,7 +285,7 @@ function Setup({ run }) {
       ${e &&
       html`<section class="stack-s">
         <h2>Machine</h2>
-        <${MachineFacts} environment=${e} />
+        <${MachineFacts} environment=${e} backend=${c.backend} />
       </section>`}
       <section class="stack-s" style=${{ gridColumn: "1 / -1" }}>
         <h2>Repeat this from the command line</h2>
@@ -277,7 +296,9 @@ function Setup({ run }) {
   `;
 }
 
-export function MachineFacts({ environment: e }) {
+/** With `backend`, only the runtime of that backend is listed. */
+export function MachineFacts({ environment: e, backend }) {
+  const tensorrt = e.backends?.find((b) => b.id === "tensorrt" && b.version);
   return html`
     <dl class="facts">
       <dt>CPU</dt>
@@ -289,8 +310,12 @@ export function MachineFacts({ environment: e }) {
       <dt>System</dt>
       <dd>${e.os}${e.container ? ", in a container" : ""}</dd>
       ${e.cpu_governor && html`<dt>CPU governor</dt><dd>${e.cpu_governor}</dd>`}
-      <dt>ONNX Runtime</dt>
-      <dd>${e.runtime.onnxruntime} (${e.runtime.onnxruntime_package})</dd>
+      ${e.power_mode && html`<dt>Power mode</dt><dd>${e.power_mode}</dd>`}
+      ${backend !== "tensorrt" &&
+      html`<dt>ONNX Runtime</dt><dd>${e.runtime.onnxruntime} (${e.runtime.onnxruntime_package})</dd>`}
+      ${tensorrt &&
+      (!backend || backend === "tensorrt") &&
+      html`<dt>TensorRT</dt><dd>${tensorrt.version.replace("TensorRT ", "")}</dd>`}
       <dt>Python</dt>
       <dd>${e.runtime.python}, NumPy ${e.runtime.numpy}</dd>
       ${e.cpu_busy_before_pct !== undefined &&

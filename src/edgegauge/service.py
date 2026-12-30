@@ -21,7 +21,7 @@ from filelock import FileLock, Timeout
 
 from edgegauge import environment, stats
 from edgegauge import inputs as data
-from edgegauge.backends import get_backend
+from edgegauge.backends import CompilingBackend, get_backend
 from edgegauge.compare import compare_runs
 from edgegauge.errors import EdgeGaugeError
 from edgegauge.schemas import (
@@ -212,7 +212,12 @@ class Service:
             try:
                 result = self._run_check(task, gpu=get_backend(backend_id).device == "gpu")
                 checks.append(
-                    BackendCheck(backend=backend_id, ok=True, placement=result["placement"])
+                    BackendCheck(
+                        backend=backend_id,
+                        ok=True,
+                        placement=result["placement"],
+                        operators=result["operators"],
+                    )
                 )
             except EdgeGaugeError as error:
                 checks.append(BackendCheck(backend=backend_id, ok=False, message=error.message))
@@ -276,7 +281,15 @@ class Service:
         """Validate a benchmark and put it in the queue."""
         self.recover()
         model = self.store.get_model(model_ref)
-        get_backend(config.backend)
+        if isinstance(get_backend(config.backend), CompilingBackend) and (
+            config.intra_op_threads or config.graph_optimization != "all"
+        ):
+            raise EdgeGaugeError(
+                "unused_setting",
+                "Threads and graph optimization are settings of ONNX Runtime. "
+                f"The backend '{config.backend}' does not have them.",
+                status=422,
+            )
         try:
             require_backend(self.environment(timeout=2), config.backend)
         except EdgeGaugeError as error:
@@ -340,6 +353,9 @@ class Service:
                         item.run.id, RunStatus.FAILED, "interrupted", f"Stopped: {error!r}"
                     )
                 raise
+            finally:
+                for item in active:
+                    item.engine.unlink(missing_ok=True)
             return True
 
     def compare(
@@ -371,19 +387,48 @@ class _Execution:
         self.rounds: list[dict[str, Any]] = []
         self.seconds_left = float(service.settings.max_run_seconds)
         self.finished = False
+        self.compiles = isinstance(get_backend(run.config.backend), CompilingBackend)
+        self.engine = service.settings.engines_dir / f"{run.id}.engine"
+        self.build: dict[str, float] | None = None
 
     def record_environment(self) -> None:
         described = dict(self.service.environment())
         require_backend(described, self.run.config.backend)
         described["cpu_busy_before_pct"] = psutil.cpu_percent(interval=0.5)
-        described["effective_threads"] = self._threads()
+        described["effective_threads"] = None if self.compiles else self._threads()
         self.service.store.set_environment(self.run.id, described)
         self.busy_pct = described["cpu_busy_before_pct"]
 
     def _threads(self) -> int:
         return self.run.config.intra_op_threads or environment.default_threads()
 
+    def build_engine(self, stop: threading.Event, on_progress: OnProgress | None) -> None:
+        """Compile the model once. Every round then loads the same engine."""
+        result, resources = self._work(
+            {"task": "build", "output": str(self.engine)},
+            self.service.model_path(self.model.sha256),
+            stop,
+            on_progress,
+        )
+        self.build = {
+            "ms": result["build_ns"] / 1e6,
+            "engine_mb": result["engine_mb"],
+            "peak_memory_mb": resources["memory"]["peak_mb"],
+        }
+
     def run_round(self, stop: threading.Event, on_progress: OnProgress | None) -> None:
+        path = self.engine if self.compiles else self.service.model_path(self.model.sha256)
+        result, resources = self._work({"task": "round"}, path, stop, on_progress)
+        self.rounds.append({**result, "resources": resources})
+
+    def _work(
+        self,
+        task: dict[str, Any],
+        path: Path,
+        stop: threading.Event,
+        on_progress: OnProgress | None,
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        """Give one task to a worker, pass on its progress, and count its time."""
         config = self.run.config
         number = len(self.rounds) + 1
         store = self.service.store
@@ -406,14 +451,13 @@ class _Execution:
                 on_progress(self.run, progress)
 
         started = time.monotonic()
-        task = {
-            "task": "round",
-            "path": str(self.service.model_path(self.model.sha256)),
-            "inputs": [s.model_dump() for s in self.model.inputs],
-            "config": {**config.model_dump(mode="json"), "intra_op_threads": self._threads()},
-        }
-        result, resources = run_worker(
-            task,
+        found = run_worker(
+            {
+                **task,
+                "path": str(path),
+                "inputs": [s.model_dump() for s in self.model.inputs],
+                "config": {**config.model_dump(mode="json"), "intra_op_threads": self._threads()},
+            },
             timeout=max(self.seconds_left, 1),
             memory_mb=self.service.settings.max_memory_mb,
             gpu=get_backend(config.backend).device == "gpu",
@@ -421,7 +465,7 @@ class _Execution:
             should_stop=lambda: stop.is_set() or store.cancel_requested(self.run.id),
         )
         self.seconds_left -= time.monotonic() - started
-        self.rounds.append({**result, "resources": resources})
+        return found
 
     def complete(self) -> None:
         if not any(any(r["inference"]["ok"]) for r in self.rounds):
@@ -432,6 +476,7 @@ class _Execution:
             for n, r in enumerate(self.rounds, 1)
         ]
         summary = stats.summarize(self.rounds, items_per_inference=self.run.config.batch_size)
+        summary["build"] = self.build
         if self.busy_pct > BUSY_HOST_PCT:
             summary["warnings"].append(
                 {
@@ -472,31 +517,38 @@ def _execute(
     items: list[_Execution], stop: threading.Event, on_progress: OnProgress | None
 ) -> None:
     for item in items:
-        try:
+        with _outcome(item, stop):
             item.record_environment()
-        except EdgeGaugeError as error:
-            item.end(RunStatus.FAILED, error.code, error.message)
+            if item.compiles:
+                item.build_engine(stop, on_progress)
     for number in range(max(i.run.config.rounds for i in items)):
         # Reverse every other round (A B, B A, ...), so that slow drift of the machine does not
         # always hit the same run.
         for item in items if number % 2 == 0 else reversed(items):
             if item.finished or number >= item.run.config.rounds:
                 continue
-            try:
+            with _outcome(item, stop):
                 item.run_round(stop, on_progress)
                 if len(item.rounds) == item.run.config.rounds:
                     item.complete()
-            except Cancelled:
-                if stop.is_set():
-                    item.end(
-                        RunStatus.FAILED,
-                        "interrupted",
-                        "EdgeGauge stopped while this run was in progress.",
-                    )
-                else:
-                    item.end(RunStatus.CANCELLED, "cancelled", "Cancelled on request.")
-            except EdgeGaugeError as error:
-                item.end(RunStatus.FAILED, error.code, error.message)
+
+
+@contextmanager
+def _outcome(item: _Execution, stop: threading.Event) -> Iterator[None]:
+    """End the run if its work was cancelled or failed. Other runs continue."""
+    try:
+        yield
+    except Cancelled:
+        if stop.is_set():
+            item.end(
+                RunStatus.FAILED,
+                "interrupted",
+                "EdgeGauge stopped while this run was in progress.",
+            )
+        else:
+            item.end(RunStatus.CANCELLED, "cancelled", "Cancelled on request.")
+    except EdgeGaugeError as error:
+        item.end(RunStatus.FAILED, error.code, error.message)
 
 
 class Executor:

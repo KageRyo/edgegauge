@@ -14,7 +14,7 @@ export function MachinePage() {
     return html`<h1>This machine</h1>
       ${error ? html`<${Problem} error=${error} />` : html`<p>Trying each backend with a real inference.</p>`}`;
   const { limits } = data;
-  const gpu = data.backends.find((b) => b.device === "gpu");
+  const noGpu = !data.backends.some((b) => b.device === "gpu" && b.available);
   return html`
     <div class="stack">
       <div class="head">
@@ -36,8 +36,7 @@ export function MachinePage() {
             ${b.reason && html`<p class="small measure">${b.reason}</p>`}
           </div>`,
         )}
-        ${gpu &&
-        !gpu.available &&
+        ${noGpu &&
         html`<${Notice}>
           Everything works on the CPU. To add an NVIDIA GPU, install the GPU build with
           ${" "}<code>uv sync --extra gpu</code> or start the GPU container, then check again.

@@ -47,6 +47,11 @@ class Settings(BaseSettings):
         return self.data_dir / "models"
 
     @property
+    def engines_dir(self) -> Path:
+        """Compiled models. Each one belongs to a run in progress and is deleted with it."""
+        return self.data_dir / "engines"
+
+    @property
     def allowed_host_set(self) -> frozenset[str]:
         return frozenset(h.strip().lower() for h in self.allowed_hosts.split(",") if h.strip())
 
@@ -56,4 +61,5 @@ class Settings(BaseSettings):
 
     def prepare(self) -> None:
         self.models_dir.mkdir(parents=True, exist_ok=True)
+        self.engines_dir.mkdir(exist_ok=True)
         self.lock_file.parent.mkdir(parents=True, exist_ok=True)

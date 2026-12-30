@@ -81,7 +81,7 @@ export function ModelPage({ id }) {
                   <b>${BACKENDS[c.backend] ?? c.backend}</b>
                   ${c.ok ? html` <span class="good">works</span>` : html` <span class="bad">failed</span>`}
                 </p>
-                ${c.ok ? html`<${Placement} placement=${c.placement} />` : html`<p class="small">${c.message}</p>`}
+                ${c.ok ? html`<${Placement} placement=${c.placement} operators=${c.operators} />` : html`<p class="small">${c.message}</p>`}
               </div>
             `,
           )}
@@ -89,6 +89,8 @@ export function ModelPage({ id }) {
           html`<${Notice} kind="warning">
             Selecting CUDA will not say much about the GPU here. ONNX Runtime has no GPU version of most operators in
             this model and runs them on the CPU, with copies in between.
+            ${model.operators.QLinearConv &&
+            " The cause is the QOperator format (QLinearConv). Export the 8-bit model in the QDQ format to run it on a GPU."}
           <//>`}
         </section>
       </div>
