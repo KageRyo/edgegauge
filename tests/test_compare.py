@@ -6,14 +6,15 @@ from edgegauge.schemas import ModelRecord, RunConfig, RunRecord, RunStatus, Tens
 
 
 def run(
-    p50, *, spread=0.01, errors=0.0, memory=100.0, model="a", machine="pc", digest="d", **config
-):
+    p50, *, spread=0.01, errors=0.0, memory=100.0, model="a", machine="pc", digest="d",
+    hours=(1, 2), **config
+):  # fmt: skip
     """A finished run whose three rounds vary by `spread` around p50."""
     rounds = [p50 * (1 - spread), p50, p50 * (1 + spread)]
     return RunRecord(
         id=f"run-{model}-{p50}", model_id=model, model_name="net", model_version=model,
         model_sha256=model * 64, status="completed", created_at="", input_digest=digest,
-        config=RunConfig(**config),
+        config=RunConfig(**config), started_at=f"T{hours[0]:02}", finished_at=f"T{hours[1]:02}",
         environment={"fingerprint": machine, "runtime": {"onnxruntime": "1.0"}},
         summary={
             "latency_ms": {
@@ -54,6 +55,27 @@ def compare(base, cand, *, dtype="float32", **limits):
 )
 def test_verdict_follows_the_limits(candidate, expected):
     assert compare(run(10), run(candidate, model="b"))["verdict"] == expected
+
+
+def test_runs_at_different_times_need_a_larger_change():
+    """The same model measured twice differed by up to 15% on a real PC, with rounds that agreed."""
+    for p50, expected in ((11.5, "inconclusive"), (8.5, "inconclusive"), (14.5, "regression")):
+        result = compare(run(10), run(p50, model="b", hours=(3, 4)))
+        assert result["verdict"] == expected
+        assert any("one after the other" in n for n in result["notes"]) is (p50 != 14.5)
+    # Alternating rounds see the same conditions, so the plain limit is enough.
+    assert compare(run(10), run(11.5, model="b", hours=(1, 2)))["verdict"] == "regression"
+
+
+def test_an_unclear_metric_only_hides_an_improvement_if_it_leans_worse():
+    faster = run(7, model="b", hours=(3, 4))  # 30% is clear for p50, but not for p95.
+    result = compare(run(10), faster)
+    assert [m["verdict"] for m in result["metrics"][:2]] == ["improvement", "inconclusive"]
+    assert result["verdict"] == "improvement"
+    faster.summary["latency_ms"]["inference"]["p95"] = 15
+    for r in faster.summary["rounds"]:
+        r["p95_ms"] = 15
+    assert compare(run(10), faster)["verdict"] == "inconclusive"
 
 
 def test_limits_can_be_changed():

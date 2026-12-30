@@ -634,8 +634,7 @@ VERDICTS = {
     "regression": "[red]Regression[/]: slower than the limits allow.",
     "improvement": "[green]Improvement[/]: faster than the baseline by more than the limits.",
     "no_change": "[green]No relevant change[/]: every metric stayed within its limit.",
-    "inconclusive": "[yellow]Inconclusive[/]: a limit was passed, but the rounds overlap. "
-    "Measure again with more rounds.",
+    "inconclusive": "[yellow]Inconclusive[/]: there may be a change, but it is not clear enough.",
     "not_comparable": "[yellow]Not comparable[/]: these runs did not do the same work.",
 }
 

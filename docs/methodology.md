@@ -5,7 +5,7 @@
 | Value | From | To |
 |---|---|---|
 | Engine build | Before the model is given to the compiler | The engine is ready. TensorRT only, once per run |
-| Model load | Before the session is created | Session is ready. Includes reading the file, graph optimization and starting the provider. Excludes importing Python packages. With TensorRT it means opening the finished engine |
+| Model load | Before the session is created | Session is ready. Includes reading the file, graph optimization and starting the provider. Excludes importing Python packages. With TensorRT it means starting CUDA and opening the finished engine |
 | First inference | Before the first call | After it. Reported alone, because it allocates memory and compiles kernels |
 | Inference | Before the call into the runtime | Outputs are in host memory. With CUDA and TensorRT this includes copying inputs to the GPU and outputs back |
 | End to end | Before the request is decoded | After the answer is encoded. Request and answer are `.npy` bytes in memory. No network |
@@ -53,7 +53,7 @@ Two runs get a verdict only if they did the same work on the same machine:
 
 Otherwise the values are shown side by side without a verdict. If more than one thing changed, for example model and backend, the comparison says so.
 
-Benchmarks run one after another. The CPU load of other programs is measured just before each run, and more than 25% gets a note. `edgegauge gate` alternates the two models round by round (A B, B A, …), so that a machine that slowly gets warmer or busier affects both alike. Runs started one by one, also from the web page, do not have this protection.
+Benchmarks run one after another. The CPU load of other programs is measured just before each run, and more than 25% gets a note. `edgegauge gate` alternates the two models round by round (A B, B A, …), so that a machine that slowly gets warmer or busier affects both alike. Runs started one by one, also from the web page, do not have this protection, and get a more careful verdict.
 
 ## When is it a regression?
 
@@ -64,9 +64,13 @@ A metric counts as worse when both are true:
 
 If only the first is true, the result is *inconclusive* and more rounds are needed.
 
-How often would pure chance satisfy the second rule? If all rounds were draws from the same distribution, three against three would separate this way in 1 of 20 cases per metric, and five against five in 1 of 252. The verdict looks at three metrics, so with three rounds chance alone is not that rare. The limit filters most of it. For decisions that matter use five rounds, which is the default of `gate`.
+**Runs that were measured one after the other need twice the limit.** The rounds of one run resemble each other more than two runs do, because temperature, clocks and the placement on processor cores change slowly. On the desktop PC of the [results](results.md#the-same-model-twice), a model of 0.6 ms compared with itself differed by up to 15%, with rounds that agreed. With the plain limit, 9 of 24 such comparisons ended with a wrong verdict. With twice the limit none did, and neither did any of 8 comparisons by `gate`, which alternates the rounds and therefore keeps the plain limit.
+
+How often would pure chance satisfy the second rule? If all rounds were draws from the same distribution, three against three would separate this way in 1 of 20 cases per metric, and five against five in 1 of 252. Alternating rounds come close to that. The verdict looks at three metrics, so with three rounds chance alone is not that rare. The limit filters most of it. For decisions that matter use `gate` with five rounds, its default.
 
 A higher error rate is always a regression.
+
+A run on a GPU backend with more than half of its nodes on the CPU gets a note, because it says little about the GPU.
 
 The comparison covers speed and memory. A quantized model can be faster and worse at its task, so check accuracy separately on real data.
 
@@ -78,6 +82,6 @@ The comparison covers speed and memory. A quantized model can be faster and wors
 - **GPU load and memory** come from NVML and cover the whole device, including other programs. The load is a sample every 0.1 s, so it is rough for short runs.
 - **Memory** is resident memory of the worker, which includes Python and the runtime. The value before loading is listed for that reason. A Jetson has one memory for CPU and GPU. What a model takes there through CUDA is only partly in this number.
 - **Temperature, clock and power** are read every 0.1 s where the hardware offers them: temperature, clock and power of a graphics card through NVML, CPU and GPU temperature and GPU clock on a Jetson, CPU temperature on Linux boards. A missing value means there is no sensor, never an estimate.
-- **TensorRT chooses kernels by timing them** while it builds, so two builds of the same model can differ. Before version 10 it may also keep single layers of a 16-bit model in 32 bits when they were faster. The model page lists the layers and their precision.
+- **TensorRT chooses kernels by timing them** while it builds, so two builds of the same model can differ. Before version 10 it may also keep single layers of a 16-bit model in 32 bits when they were faster. Every run stores its list of layers with their precision.
 - **The operating system stays noisy.** EdgeGauge does not pin threads, fix the CPU frequency or change priorities. It records the CPU governor and the power mode of a Jetson.
 - **Containers with a CPU limit**: ONNX Runtime would start one thread per physical core and then be throttled. EdgeGauge sets the thread count to the limit and records it.

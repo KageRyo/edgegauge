@@ -16,6 +16,8 @@ NO_CHANGE = "no_change"
 INCONCLUSIVE = "inconclusive"
 NOT_COMPARABLE = "not_comparable"
 
+SEPARATE_RUNS_MARGIN = 2
+
 # (key, label, unit, lower is better, path in the summary, key in each round, threshold field)
 _METRICS: tuple[tuple[str, str, str, bool, tuple[str, ...], tuple[str, ...], str | None], ...] = (
     (
@@ -105,8 +107,16 @@ def _compare(
     base: RunRecord, cand: RunRecord, thresholds: Thresholds, models: dict[str, ModelRecord]
 ) -> dict[str, Any]:
     changed, blockers, notes = _differences(base, cand, models)
+    alternated = _alternated(base, cand)
     metrics = [
-        _metric(base.summary or {}, cand.summary or {}, thresholds, spec, judge=not blockers)
+        _metric(
+            base.summary or {},
+            cand.summary or {},
+            thresholds,
+            spec,
+            judge=not blockers,
+            margin=1 if alternated else SEPARATE_RUNS_MARGIN,
+        )
         for spec in _METRICS
     ]
     # Only some backends have an engine to build.
@@ -114,12 +124,21 @@ def _compare(
     if blockers:
         verdict = NOT_COMPARABLE
     else:
-        verdict = _overall([m["verdict"] for m in metrics if m["verdict"]])
+        verdict = _overall(metrics)
         base_errors = _dig(base.summary or {}, ("errors", "rate")) or 0
         cand_errors = _dig(cand.summary or {}, ("errors", "rate")) or 0
         if cand_errors > base_errors:
             verdict = REGRESSION
             notes.append(f"The error rate rose from {base_errors:.2%} to {cand_errors:.2%}.")
+        if verdict == INCONCLUSIVE:
+            notes.append(
+                "A limit was passed, but the rounds overlap. Measure again with more rounds."
+                if alternated
+                else "A limit was passed, but the rounds overlap or the change is less than "
+                f"{SEPARATE_RUNS_MARGIN} times the limit. These runs were measured one after the "
+                "other, and conditions can change in between. 'edgegauge gate' measures two "
+                "models alternately and can decide sooner."
+            )
     return {
         "run": cand.model_dump(mode="json"),
         "verdict": verdict,
@@ -195,6 +214,13 @@ def runtime_of(run: RunRecord) -> str:
     return f"ONNX Runtime {environment.get('runtime', {}).get('onnxruntime')}"
 
 
+def _alternated(base: RunRecord, cand: RunRecord) -> bool:
+    """Whether the rounds of both runs took turns, so that both saw the same conditions."""
+    if not (base.started_at and base.finished_at and cand.started_at and cand.finished_at):
+        return False
+    return base.started_at < cand.finished_at and cand.started_at < base.finished_at
+
+
 def _signature(model: ModelRecord) -> list[tuple[str, str]]:
     # Dynamic dimensions can be renamed between exports, so only their position counts.
     return [
@@ -210,6 +236,7 @@ def _metric(
     spec: tuple[str, str, str, bool, tuple[str, ...], tuple[str, ...], str | None],
     *,
     judge: bool,
+    margin: int,
 ) -> dict[str, Any]:
     key, label, unit, lower_is_better, path, round_path, field = spec
     before, after = _dig(base, path), _dig(cand, path)
@@ -220,7 +247,7 @@ def _metric(
     verdict = None
     if judge and limit is not None and change is not None:
         worse = change if lower_is_better else -change
-        verdict = _judge(worse, limit, base_rounds, cand_rounds)
+        verdict = _judge(worse, limit, base_rounds, cand_rounds, margin)
     return {
         "key": key,
         "label": label,
@@ -236,7 +263,9 @@ def _metric(
     }
 
 
-def _judge(worse_pct: float, limit: float, base: list[float], cand: list[float]) -> str:
+def _judge(
+    worse_pct: float, limit: float, base: list[float], cand: list[float], margin: int
+) -> str:
     """A change counts when it passes the limit and every round agrees with it.
 
     "Every round agrees" means the two ranges do not overlap. With three rounds each, random
@@ -248,6 +277,10 @@ def _judge(worse_pct: float, limit: float, base: list[float], cand: list[float])
         overlap = max(min(base), min(cand)) <= min(max(base), max(cand))
         if overlap:
             return INCONCLUSIVE
+    # The rounds of one run resemble each other more than two runs do, so agreement alone does
+    # not prove much when the runs were made at different times.
+    if abs(worse_pct) <= limit * margin:
+        return INCONCLUSIVE
     return REGRESSION if worse_pct > 0 else IMPROVEMENT
 
 
@@ -257,8 +290,14 @@ def _leans_worse(metric: dict[str, Any]) -> bool:
     return metric["verdict"] == INCONCLUSIVE and worse is metric["lower_is_better"]
 
 
-def _overall(verdicts: list[str]) -> str:
-    for verdict in (REGRESSION, INCONCLUSIVE, IMPROVEMENT):
+def _overall(metrics: list[dict[str, Any]]) -> str:
+    """Bad news first. An unclear metric outweighs a clear improvement only if it leans worse."""
+    verdicts = [m["verdict"] for m in metrics]
+    if REGRESSION in verdicts:
+        return REGRESSION
+    if any(_leans_worse(m) for m in metrics):
+        return INCONCLUSIVE
+    for verdict in (IMPROVEMENT, INCONCLUSIVE):
         if verdict in verdicts:
             return verdict
     return NO_CHANGE

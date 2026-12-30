@@ -141,8 +141,6 @@ function Comparison({ result, ids, limits, setLimits, setBaseline }) {
             </p>
           </div>
           ${[...c.blockers, ...c.notes].map((text) => html`<p>${text}</p>`)}
-          ${c.verdict === "inconclusive" &&
-          html`<p>A limit was passed, but the rounds of both runs overlap. Measure both again with more rounds.</p>`}
           <${MetricTable} metrics=${c.metrics} judged=${c.verdict !== "not_comparable"} />
           ${c.changed.length > 0 &&
           html`<p class="small quiet">
