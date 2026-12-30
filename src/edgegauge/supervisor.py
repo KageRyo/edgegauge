@@ -16,7 +16,7 @@ from typing import IO, Any
 
 import psutil
 
-from edgegauge.errors import EdgeGaugeError, readable
+from edgegauge.errors import EdgeGaugeError, readable, without_paths
 from edgegauge.gpu import GpuMonitor, open_monitor, read_temperature, thermal_zone
 
 MIB = 1024 * 1024
@@ -149,7 +149,7 @@ def _supervise(
     code = process.wait(timeout=5)
     drain.join(timeout=1)
     reason = f"signal {-code}" if code < 0 else f"exit code {code}"
-    tail = "".join(log).replace(payload.get("path") or "\0", "the model file")[-400:]
+    tail = without_paths("".join(log), payload)[-400:]
     raise EdgeGaugeError(
         "worker_crashed",
         readable(f"The worker process ended without a result ({reason}). {tail}"),

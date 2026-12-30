@@ -263,14 +263,12 @@ def compiler(service, cpu_environment, monkeypatch):
     def work(task, **options):
         seen.append(task["task"])
         engine = Path(task.get("output", task["path"]))
-        assert engine.parent == service.settings.engines_dir
+        assert (engine.parent == service.settings.engines_dir) == (task["task"] != "answer")
         if task["task"] == "build":
             engine.write_bytes(Path(task["path"]).read_bytes())
             if options["should_stop"]():
                 raise Cancelled
             return {"build_ns": 5_000_000, "engine_mb": 1.5}, {"memory": {"peak_mb": 10.0}}
-        if task["task"] == "compare":
-            return {"cpu_difference": 0.001}, {}
         config = {**task["config"], "backend": "cpu"}
         return run_worker({**task, "config": config}, **{**options, "gpu": False})
 
@@ -284,8 +282,8 @@ def test_an_engine_is_built_once_and_removed(service, register, fast_config, set
     service.execute()
     done = service.store.get_run(run.id)
     assert done.status is RunStatus.COMPLETED
-    assert compiler == ["build", "compare", "round", "round", "round"]
-    assert done.summary["cpu_difference"] == 0.001
+    assert compiler == ["build", "answer", "check", "round", "round", "round"]
+    assert done.summary["cpu_difference"] == 0
     assert done.summary["build"] == {"ms": 5.0, "engine_mb": 1.5, "peak_memory_mb": 10.0}
     assert done.environment["effective_threads"] is None
     assert list(settings.engines_dir.iterdir()) == []
@@ -303,13 +301,52 @@ def test_cancelling_a_build_stops_the_run(service, register, fast_config, settin
     assert list(settings.engines_dir.iterdir()) == []
 
 
-def test_a_gpu_run_says_when_it_means_little(
-    service, register, fast_config, cpu_environment, monkeypatch
-):
-    model = register(b.linear())
+@pytest.fixture
+def with_cuda(service, cpu_environment, monkeypatch):
+    """Lets the CPU play CUDA. Tasks named in `broken` fail, as they do for a model too large."""
     environment = copy.deepcopy(cpu_environment)
     next(b for b in environment["backends"] if b["id"] == "cuda")["available"] = True
     service._environment = environment
+    broken = set()
+
+    def on_the_cpu(task, **options):
+        if task["task"] in broken:
+            raise EdgeGaugeError("memory_limit", "The worker used too much.")
+        config = {**task.get("config", {}), "backend": "cpu"}
+        return run_worker({**task, "config": config}, **{**options, "gpu": False})
+
+    monkeypatch.setattr(module, "run_worker", on_the_cpu)
+    return broken
+
+
+def test_results_are_compared_with_the_cpu(service, register, fast_config, settings, with_cuda):
+    model = register(b.linear())
+    assert [c.cpu_difference for c in model.checks] == [None, 0]
+    run = service.submit(model.id, fast_config(backend="cuda"))
+    service.execute()
+    assert service.store.get_run(run.id).summary["cpu_difference"] == 0
+    assert list(settings.engines_dir.iterdir()) == []
+
+
+def test_a_gpu_works_for_a_model_that_the_cpu_cannot_run(
+    service, register, fast_config, settings, with_cuda
+):
+    with_cuda.add("answer")
+    model = register(b.linear())
+    check = model.check_for("cuda")
+    assert (check.ok, check.cpu_difference) == (True, None)
+    run = service.submit(model.id, fast_config(backend="cuda"))
+    service.execute()
+    done = service.store.get_run(run.id)
+    assert (done.status, done.summary["cpu_difference"]) == (RunStatus.COMPLETED, None)
+    assert list(settings.engines_dir.iterdir()) == []
+
+
+def test_a_gpu_run_says_when_it_means_little(
+    service, register, fast_config, with_cuda, monkeypatch
+):
+    model = register(b.linear())
+    on_the_cpu = module.run_worker
     placed = [
         {"CUDA": {"Reshape": 1}, "CPU": {"QLinearConv": 3}},
         {"CUDA": {"Conv": 3}, "CPU": {"Shape": 2}},
@@ -317,14 +354,13 @@ def test_a_gpu_run_says_when_it_means_little(
 
     differences = [0.98, 0.18]  # A wrong result, and an 8-bit model that rounds differently
 
-    def on_the_cpu(task, **options):
-        if task["task"] == "compare":
-            return {"cpu_difference": differences.pop(0)}, {}
-        config = {**task["config"], "backend": "cpu"}
-        found = run_worker({**task, "config": config}, **{**options, "gpu": False})
-        return {**found[0], "operators": placed[0]}, found[1]
+    def pretend(task, **options):
+        result, resources = on_the_cpu(task, **options)
+        if task["task"] == "check":
+            result["cpu_difference"] = differences.pop(0)
+        return {**result, "operators": placed[0]}, resources
 
-    monkeypatch.setattr(module, "run_worker", on_the_cpu)
+    monkeypatch.setattr(module, "run_worker", pretend)
     codes = []
     for _ in range(2):
         run = service.submit(model.id, fast_config(backend="cuda", iterations=100))

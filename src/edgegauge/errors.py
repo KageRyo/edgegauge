@@ -36,6 +36,14 @@ def readable(text: str, limit: int = 500) -> str:
     return "".join("\N{REPLACEMENT CHARACTER}" if is_control(c) else c for c in line)
 
 
+def without_paths(text: str, task: dict[str, Any]) -> str:
+    """Errors are stored and exported. Where the files of a task lie is nobody else's business."""
+    files = {"path": "the model file", "output": "the engine file", "answers": "a temporary file"}
+    for key, name in files.items():
+        text = text.replace(task.get(key) or "\0", name)
+    return text
+
+
 def is_control(character: str) -> bool:
     """Characters that steer a terminal or change the order in which text is shown."""
     return (

@@ -207,17 +207,21 @@ class Service:
         specs = [TensorSpec.model_validate(s) for s in info["inputs"]]
         self._check_inputs(specs, dims, ranges, batch_size=1)
 
-        checks = []
-        for backend_id in self.available_backends():
+        checks: list[BackendCheck] = []
+        answers = self.settings.engines_dir / f"{new_id()}.answers"
+        backends = self.available_backends()
+        for backend_id in backends:
             config = RunConfig(backend=backend_id, dims=dims, input_ranges=ranges)
+            gpu = get_backend(backend_id).device == "gpu"
             task = {
-                "task": "check",
                 "path": str(path),
                 "inputs": info["inputs"],
                 "config": config.model_dump(mode="json"),
             }
+            if gpu and answers.exists():
+                task["answers"] = str(answers)
             try:
-                result = self._run_check(task, gpu=get_backend(backend_id).device == "gpu")
+                result = self._run_check({**task, "task": "check"}, gpu=gpu)
                 checks.append(
                     BackendCheck(
                         backend=backend_id,
@@ -229,6 +233,11 @@ class Service:
                 )
             except EdgeGaugeError as error:
                 checks.append(BackendCheck(backend=backend_id, ok=False, message=error.message))
+                continue
+            if backend_id == "cpu" and len(backends) > 1:
+                with contextlib.suppress(EdgeGaugeError):
+                    self._run_check({**task, "task": "answer", "answers": str(answers)})
+        answers.unlink(missing_ok=True)
         if not any(c.ok for c in checks):
             raise EdgeGaugeError(
                 "incompatible_model",
@@ -285,8 +294,8 @@ class Service:
 
     def _tidy(self) -> None:
         """Remove what a killed process left behind. Only call this while holding the machine."""
-        for engine in self.settings.engines_dir.glob("*.engine"):
-            engine.unlink(missing_ok=True)
+        for file in self.settings.engines_dir.iterdir():
+            file.unlink(missing_ok=True)
         # An upload that is still being received does not need the machine yet, so go by age.
         for upload in self.settings.models_dir.glob("*.upload"):
             with contextlib.suppress(OSError):
@@ -409,6 +418,7 @@ class _Execution:
         self.finished = False
         self.compiles = isinstance(get_backend(run.config.backend), CompilingBackend)
         self.engine = service.settings.engines_dir / f"{run.id}.engine"
+        self.answers = service.settings.engines_dir / f"{run.id}.answers"
         self.build: dict[str, float] | None = None
         self.cpu_difference: float | None = None
 
@@ -442,10 +452,22 @@ class _Execution:
         return self.engine if self.compiles else self.service.model_path(self.model.sha256)
 
     def compare_with_cpu(self, stop: threading.Event, on_progress: OnProgress | None) -> None:
-        model = str(self.service.model_path(self.model.sha256))
-        task = {"task": "compare", "model": model}
-        result, _ = self._work(task, self.loadable, stop, on_progress)
-        self.cpu_difference = result["cpu_difference"]
+        """Compare one result of what is going to be measured with the CPU.
+
+        A runtime can be fast and wrong. This is extra information, so whatever goes wrong here,
+        for example a model that is too large for the CPU, must not fail the run or use its time.
+        """
+        model, answers = self.service.model_path(self.model.sha256), {"answers": str(self.answers)}
+        try:
+            answer = {"task": "answer", **answers}
+            self._work(answer, model, stop, on_progress, backend="cpu", extra=True)
+            check = {"task": "check", "built": self.compiles, **answers}
+            result, _ = self._work(check, self.loadable, stop, on_progress, extra=True)
+            self.cpu_difference = result["cpu_difference"]
+        except EdgeGaugeError as error:
+            log.info("Run %s was not compared with the CPU: %s", self.run.id, error.message)
+        finally:
+            self.answers.unlink(missing_ok=True)
 
     def run_round(self, stop: threading.Event, on_progress: OnProgress | None) -> None:
         result, resources = self._work({"task": "round"}, self.loadable, stop, on_progress)
@@ -457,9 +479,18 @@ class _Execution:
         path: Path,
         stop: threading.Event,
         on_progress: OnProgress | None,
+        *,
+        backend: str | None = None,
+        extra: bool = False,
     ) -> tuple[dict[str, Any], dict[str, Any]]:
-        """Give one task to a worker, pass on its progress, and count its time."""
+        """Give one task to a worker, pass on its progress, and count its time.
+
+        Extra work has a time limit of its own and does not count.
+        """
         config = self.run.config
+        settings = self.service.settings
+        backend = backend or config.backend
+        changed = {"backend": backend, "intra_op_threads": self._threads()}
         number = len(self.rounds) + 1
         store = self.service.store
 
@@ -486,15 +517,16 @@ class _Execution:
                 **task,
                 "path": str(path),
                 "inputs": [s.model_dump() for s in self.model.inputs],
-                "config": {**config.model_dump(mode="json"), "intra_op_threads": self._threads()},
+                "config": {**config.model_dump(mode="json"), **changed},
             },
-            timeout=max(self.seconds_left, 1),
-            memory_mb=self.service.settings.max_memory_mb,
-            gpu=get_backend(config.backend).device == "gpu",
+            timeout=settings.check_timeout_seconds if extra else max(self.seconds_left, 1),
+            memory_mb=settings.max_memory_mb,
+            gpu=get_backend(backend).device == "gpu",
             on_event=report,
             should_stop=lambda: stop.is_set() or store.cancel_requested(self.run.id),
         )
-        self.seconds_left -= time.monotonic() - started
+        if not extra:
+            self.seconds_left -= time.monotonic() - started
         return found
 
     def complete(self) -> None:
@@ -513,8 +545,8 @@ class _Execution:
                 {
                     "code": "wrong_result",
                     "message": "The results are far from those of the CPU "
-                    f"(difference {self.cpu_difference:.0%}). Something calculates wrongly here, "
-                    "so the speed means little.",
+                    f"(difference {self.cpu_difference:.0%}). Make sure that this backend "
+                    "calculates the model correctly before you use its speed.",
                 }
             )
         summary["operators"] = operators = self.rounds[0]["operators"]

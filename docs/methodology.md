@@ -36,7 +36,7 @@ Rounds repeat this because results differ more between process launches than wit
 
 ## Are the results right?
 
-A backend can be fast and wrong. Before the first round of a run on a GPU, a process of its own runs one input through exactly what is about to be measured, and through the same model file on the CPU. The run stores how far the two are apart: the length of the difference divided by the length of the larger result, for the worst output.
+A backend can be fast and wrong. Before the first round of a run on a GPU, one process calculates the first input on the CPU, and another one calculates it with exactly what is about to be measured. The run stores how far the two results are apart: the length of the difference divided by the length of the larger result, for the worst output.
 
 | Difference | What it means |
 |---|---|
@@ -45,6 +45,8 @@ A backend can be fast and wrong. Before the first round of a run on a GPU, a pro
 | Above 50% | The run gets a warning, because the results have little in common |
 
 This found a real problem: TensorRT 8.2 on the Jetson Nano accepted a model with 16-bit weights, was fast, and returned wrong results. EdgeGauge now [passes the weights in another form](jetson.md#16-bit-models).
+
+Only outputs with decimal numbers are compared. There is no distance between two class numbers, for example. The value stays empty if the CPU cannot run the model, if the model gives another result every time, or if the comparison takes longer than one check of a model may take. The run then continues without it.
 
 The check says whether a backend calculates the model correctly. It does not say how good the model is.
 

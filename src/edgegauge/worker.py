@@ -26,7 +26,7 @@ import psutil
 
 from edgegauge import inputs as data
 from edgegauge.backends import BackendUnavailable, CompilingBackend, Session, get_backend
-from edgegauge.errors import EdgeGaugeError, readable
+from edgegauge.errors import EdgeGaugeError, readable, without_paths
 from edgegauge.schemas import RunConfig, TensorSpec
 
 MIB = 1024 * 1024
@@ -228,75 +228,79 @@ def _build(backend: Any, path: Path, specs: list[TensorSpec], config: RunConfig)
 
 
 def check_model(task: dict[str, Any], emit: Emit) -> dict[str, Any]:
-    """Run one inference to prove that this model works on this backend."""
+    """Run one inference to prove that this model works on this backend.
+
+    With `built`, the path is what `build_engine` made. With `answers`, the outputs are compared
+    with those that `answer_on_the_cpu` left there.
+    """
     config = RunConfig.model_validate(task["config"])
     specs = [TensorSpec.model_validate(s) for s in task["inputs"]]
     backend = get_backend(config.backend)
     backend.prepare()
+    emit({"event": "phase", "phase": "checking"})
     path = Path(task["path"])
     feeds = make_pool(specs, config)[0]
-    expected = _on_the_cpu(path, feeds) if backend.device == "gpu" else None
-    compiles = isinstance(backend, CompilingBackend)
-    session = _load(backend, _build(backend, path, specs, config) if compiles else path, config)
+    build = isinstance(backend, CompilingBackend) and not task.get("built")
+    session = _load(backend, _build(backend, path, specs, config) if build else path, config)
     try:
         outputs = session.run(feeds)
     except Exception as error:
         raise _failure("inference_failed", error) from error
     operators = session.placement()
+    difference = None
+    if task.get("answers"):
+        with np.load(task["answers"], allow_pickle=False) as answers:
+            difference = _difference([answers[name] for name in answers.files], outputs)
     return {
         "placement": {device: sum(found.values()) for device, found in operators.items()},
         "operators": operators,
-        "cpu_difference": _difference(expected, outputs),
+        "cpu_difference": difference,
     }
 
 
-def compare_with_cpu(task: dict[str, Any], emit: Emit) -> dict[str, Any]:
-    """Run one inference with exactly what is going to be measured, and the same on the CPU.
-
-    A runtime can be fast and wrong. A process of its own keeps this out of the measurement.
-    """
+def answer_on_the_cpu(task: dict[str, Any], emit: Emit) -> dict[str, Any]:
+    """Save what the CPU calculates for the first input, to compare another backend with it."""
     config = RunConfig.model_validate(task["config"])
     specs = [TensorSpec.model_validate(s) for s in task["inputs"]]
-    emit({"event": "phase", "phase": "checking"})
-    feeds = make_pool(specs, config)[0]
-    expected = _on_the_cpu(Path(task["model"]), feeds)
     backend = get_backend(config.backend)
     backend.prepare()
+    emit({"event": "phase", "phase": "checking"})
+    feeds = make_pool(specs, config)[0]
     session = _load(backend, Path(task["path"]), config)
-    try:
-        return {"cpu_difference": _difference(expected, session.run(feeds))}
-    except Exception:
-        return {"cpu_difference": None}  # The rounds will count and report the failure.
-
-
-def _on_the_cpu(path: Path, feeds: data.Feeds) -> list[np.ndarray[Any, Any]] | None:
-    try:
-        backend = get_backend("cpu")
-        backend.prepare()
-        return backend.load(path).run(feeds)
-    except Exception:
-        return None  # Some models work on one backend only.
+    outputs, again = session.run(feeds), session.run(feeds)
+    if (_difference(outputs, again) or 0) > 0.01:
+        raise EdgeGaugeError("random_results", "The model gives another result every time.")
+    with Path(task["answers"]).open("wb") as file:
+        np.savez(file, *(a.astype(str) if a.dtype == object else a for a in outputs))
+    return {}
 
 
 def _difference(
-    expected: list[np.ndarray[Any, Any]] | None, found: list[np.ndarray[Any, Any]]
+    expected: list[np.ndarray[Any, Any]], found: list[np.ndarray[Any, Any]]
 ) -> float | None:
-    """The worst output's distance from the expected one, relative to the larger of the two."""
-    if expected is None:
+    """The distance of the worst output, or None if there is nothing to compare."""
+    distances = [_distance(a, b) for a, b in zip(expected, found, strict=False)]
+    return max((d for d in distances if d is not None), default=None)
+
+
+def _distance(a: np.ndarray[Any, Any], b: np.ndarray[Any, Any]) -> float | None:
+    """How far two results are apart, relative to the larger one.
+
+    Only for decimal numbers. Between the classes 3 and 900 there is no distance, and a close
+    decision may fall either way. If the sizes differ, they depend on the data.
+    """
+    if a.dtype.kind != "f" or a.shape != b.shape:
         return None
-    worst = 0.0
-    for a, b in zip(expected, found, strict=True):
-        if a.dtype.kind not in "biuf":
-            continue
-        x, y = a.astype(np.float64).ravel(), b.astype(np.float64).ravel()
-        usable = np.isfinite(x)
-        if x.shape != y.shape or not np.array_equal(usable, np.isfinite(y)):
-            return 1.0
-        x, y = x[usable], y[usable]
-        size = max(float(np.linalg.norm(x)), float(np.linalg.norm(y)))
-        if size:
-            worst = max(worst, float(np.linalg.norm(x - y)) / size)
-    return worst
+    x, y = a.astype(np.float64).ravel(), b.astype(np.float64).ravel()
+    usable = np.isfinite(x) & np.isfinite(y)
+    if not np.array_equal(x[~usable], y[~usable], equal_nan=True):
+        return 1.0
+    x, y = x[usable], y[usable]
+    largest = float(np.max(np.abs(np.concatenate([x, y])), initial=0))
+    if not largest:
+        return 0.0
+    x, y = x / largest, y / largest
+    return float(np.linalg.norm(x - y) / max(np.linalg.norm(x), np.linalg.norm(y)))
 
 
 def probe_backend(task: dict[str, Any], emit: Emit) -> dict[str, Any]:
@@ -339,9 +343,9 @@ def inspect(task: dict[str, Any], emit: Emit) -> dict[str, Any]:
 
 TASKS: dict[str, Callable[[dict[str, Any], Emit], dict[str, Any]]] = {
     "build": build_engine,
-    "compare": compare_with_cpu,
     "round": run_round,
     "check": check_model,
+    "answer": answer_on_the_cpu,
     "probe": probe_backend,
     "runtime": describe_runtime,
     "inspect": inspect,
@@ -398,11 +402,7 @@ def main() -> None:
             channel.flush()
 
     def fail(code: str, message: str) -> None:
-        # Errors are stored and exported. Where the file lies is nobody else's business.
-        files = {"path": "the model file", "model": "the model file", "output": "the engine file"}
-        for key, name in files.items():
-            message = message.replace(task.get(key) or "\0", name)
-        emit({"event": "error", "code": code, "message": readable(message)})
+        emit({"event": "error", "code": code, "message": readable(without_paths(message, task))})
 
     emit({"event": "started", "pid": os.getpid()})
     task = json.loads(sys.stdin.readline())

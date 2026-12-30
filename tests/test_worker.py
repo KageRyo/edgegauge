@@ -10,7 +10,8 @@ import psutil
 import pytest
 
 from edgegauge import worker
-from edgegauge.errors import EdgeGaugeError
+from edgegauge.backends import get_backend
+from edgegauge.errors import EdgeGaugeError, without_paths
 from edgegauge.inspect_model import inspect_model
 from edgegauge.schemas import RunConfig
 from edgegauge.supervisor import Cancelled, run_worker
@@ -125,14 +126,85 @@ def test_decoding_and_encoding_only_count_end_to_end(fake_round, monkeypatch):
 
 
 def test_difference_between_two_backends():
-    a = np.array([[3.0, 4.0]], dtype=np.float32)
-    count = np.array([7])
-    assert worker._difference(None, [a]) is None
-    assert worker._difference([a, count], [a.astype(np.float16), count.astype(np.int32)]) == 0
+    a, big = np.array([[3.0, 4.0]], dtype=np.float32), np.array([1e200])
+    far = [a, a[:, ::-1]]
+    assert worker._difference([a], [a.astype(np.float16)]) == 0
     assert worker._difference([a], [a * 1.1]) == pytest.approx(0.1 / 1.1)
-    assert worker._difference([a, a], [a, a[:, ::-1]]) > 0.2  # The worst output counts.
-    assert worker._difference([a], [a * np.nan]) == 1
+    assert worker._difference([a, a], far) == worker._difference([a, a], far[::-1]) > 0.2
     assert worker._difference([a * 0], [a * 0]) == 0
+    assert worker._difference([big], [-big]) == 2
+    # Values that are not numbers have to be the same ones.
+    odd = np.array([np.inf, np.nan, 1.0])
+    assert worker._difference([odd], [odd.copy()]) == 0
+    for other in ([-np.inf, np.nan, 1], [np.nan, np.nan, 1], [5, np.nan, 1]):
+        assert worker._difference([odd], [np.array(other)]) == 1
+
+
+def test_no_difference_is_claimed_where_none_can_be_measured():
+    a = np.array([1.0, 2.0])
+    for x, y in ((np.array([3]), np.array([900])), (a, a[:1]), (np.array(["a"]), np.array(["b"]))):
+        assert worker._difference([x], [y]) is None
+        assert worker._difference([x, a], [y, a]) == 0
+
+
+@pytest.fixture
+def asked(tmp_path, monkeypatch):
+    """Let the CPU answer first, and then a backend that multiplies every result by `factor`."""
+
+    class Distorted:
+        device = "gpu"
+
+        def __init__(self, factor):
+            self.factor = factor
+
+        def prepare(self):
+            pass
+
+        def load(self, model, **options):
+            self.session = get_backend("cpu").load(model, **options)
+            return self
+
+        def run(self, feeds):
+            return [y * np.float32(self.factor) for y in self.session.run(feeds)]
+
+        def placement(self):
+            return self.session.placement()
+
+    def ask(model, factor):
+        path = tmp_path / "model.onnx"
+        path.write_bytes(model.SerializeToString())
+        task = {
+            "path": str(path),
+            "inputs": inspect_model(path)["inputs"],
+            "config": RunConfig().model_dump(mode="json"),
+            "answers": str(tmp_path / "answers"),
+        }
+        worker.answer_on_the_cpu(task, lambda event: None)
+        with monkeypatch.context() as patched:
+            patched.setattr(worker, "get_backend", lambda _: Distorted(factor))
+            return worker.check_model(task, lambda event: None)["cpu_difference"]
+
+    return ask
+
+
+def test_messages_name_files_without_their_place():
+    task = {"path": "/data/m.onnx", "output": "/data/e.engine", "answers": "/data/a.answers"}
+    text = without_paths("/data/m.onnx, /data/e.engine and /data/a.answers", task)
+    assert text == "the model file, the engine file and a temporary file"
+    assert without_paths("unchanged", {"path": ""}) == "unchanged"
+
+
+def test_a_wrong_result_is_noticed(asked):
+    assert asked(b.linear(), 1) == 0
+    assert asked(b.linear(), 1.25) == pytest.approx(0.2)
+    assert asked(b.linear(), -1) == pytest.approx(2)
+
+
+def test_a_model_with_random_results_is_not_compared(asked):
+    node = b.helper.make_node("RandomNormalLike", ["x"], ["y"])
+    x, y = (b.value(name, b.FLOAT, [1, 64]) for name in "xy")
+    with pytest.raises(EdgeGaugeError, match="another result every time"):
+        asked(b.model([node], [x], [y]), 1)
 
 
 def test_resources_of_a_real_round(start):
