@@ -54,8 +54,8 @@ def main() -> None:
             per_channel=True,
             activation_type=QuantType.QInt8,
             weight_type=QuantType.QInt8,
-            # What TensorRT expects: zero points of 0, biases left alone, and weights stored as
-            # 32-bit values in front of a pair of nodes.
+            # What TensorRT expects: signed values around 0, biases left alone, and weights that
+            # are stored in 32 bits in front of a pair of nodes.
             extra_options={
                 "ActivationSymmetric": True,
                 "WeightSymmetric": True,

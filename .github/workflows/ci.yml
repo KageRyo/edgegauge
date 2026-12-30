@@ -103,3 +103,33 @@ jobs:
           code=0
           uv run --no-sync edgegauge gate data/models/tiny-cnn-v1.onnx data/models/tiny-cnn-v2.onnx || code=$?
           test "$code" -eq 1
+
+  # The scripts behind the published results, in a short form.
+  benchmark:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: uv sync --extra cpu
+      - run: uv run --no-sync python examples/fetch_models.py
+      - run: uv run --no-sync python examples/convert_models.py
+      - run: uv run --no-sync python examples/benchmark.py results/ci --iterations 20 --rounds 2
+
+  jetson:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build the TensorRT bindings for JetPack 4.6
+        run: |
+          docker build --output dist scripts/jetson
+          test -s dist/tensorrt-8.2.1-cp311-none-linux_aarch64.whl
+      - name: Check that the CUDA script still suits Python 3.6
+        run: >
+          docker run --rm -v "$PWD/scripts/jetson:/s:ro" python:3.6-slim
+          python -c "compile(open('/s/ort_cuda.py').read(), 'ort_cuda.py', 'exec')"
