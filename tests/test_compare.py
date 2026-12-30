@@ -117,6 +117,16 @@ def test_different_work_gets_no_verdict(change):
     assert all(m["verdict"] is None for m in result["metrics"])
 
 
+def test_the_reader_learns_which_machines_and_which_results_are_meant():
+    pc, board = run(10), run(20, machine="board")
+    pc.environment["cpu"], board.environment["cpu"] = "Core i7", "Jetson Nano"
+    changed = {"factor": "machine", "baseline": "Core i7", "candidate": "Jetson Nano"}
+    assert changed in compare(pc, board)["changed"]
+    wrong = run(5, model="b")
+    wrong.summary["warnings"] = [{"code": "wrong_result", "message": "Far from the CPU."}]
+    assert "net:b: Far from the CPU." in compare(run(10), wrong)["notes"]
+
+
 def test_a_version_with_another_input_type_can_still_be_judged():
     result = compare(run(10), run(20, model="b", digest="other"), dtype="uint8")
     assert result["verdict"] == "regression"

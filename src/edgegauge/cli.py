@@ -635,7 +635,7 @@ VERDICTS = {
     "improvement": "[green]Improvement[/]: faster than the baseline by more than the limits.",
     "no_change": "[green]No relevant change[/]: every metric stayed within its limit.",
     "inconclusive": "[yellow]Inconclusive[/]: there may be a change, but it is not clear enough.",
-    "not_comparable": "[yellow]Not comparable[/]: these runs did not do the same work.",
+    "not_comparable": "[yellow]Not comparable[/]: the work or the machine was different.",
 }
 
 

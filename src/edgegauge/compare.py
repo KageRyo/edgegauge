@@ -108,6 +108,10 @@ def _compare(
 ) -> dict[str, Any]:
     changed, blockers, notes = _differences(base, cand, models)
     alternated = _alternated(base, cand)
+    for run in (base, cand):
+        for warning in (run.summary or {}).get("warnings", []):
+            if warning["code"] == "wrong_result":
+                notes.append(f"{run.label}: {warning['message']}")
     metrics = [
         _metric(
             base.summary or {},
