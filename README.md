@@ -2,13 +2,13 @@
 
 [![CI](https://github.com/KageRyo/edgegauge/actions/workflows/ci.yml/badge.svg)](https://github.com/KageRyo/edgegauge/actions/workflows/ci.yml)
 
-Is the new version of your model faster on *your* device, and by how much?
+Is the new version of your model faster on your device, and by how much?
 
 EdgeGauge measures ONNX models on your own hardware, keeps every result, and tells you whether a change made them slower. You can compare model versions, runtimes (ONNX Runtime on CPU and CUDA, TensorRT) and batch sizes, in a web interface, on the command line, or as a check in CI. It runs on Linux and Windows, from a PC with a graphics card down to a Jetson Nano.
 
 [中文說明](README.zh-TW.md)
 
-![Comparison of a 32-bit and an 8-bit model, with the verdict, all metrics and the values of each round](docs/images/compare.png)
+![Comparison of a 32-bit and an 8-bit model: a needle on the gauge, the verdict and all metrics](docs/images/compare.png)
 
 ## Quick start
 
@@ -87,13 +87,13 @@ Regression: slower than the limits allow.
 
 ## What it does
 
-- **Checks models before use.** Name, version, SHA-256, inputs and outputs, and one real inference on every backend. Damaged files, custom operators and links to other files are refused.
-- **Separates the times that matter:** building the TensorRT engine, loading, first inference, inference, and end to end. With p50, p95, p99, throughput, error rate, CPU, memory and GPU use, and temperature, clock and power where the hardware reports them.
-- **Shows where a model really runs.** ONNX Runtime can report a CUDA session while most operators run on the CPU, or fall back to the CPU without an error. EdgeGauge shows the first, operator by operator, and refuses the second.
-- **Checks that a GPU calculates correctly.** Before every measurement on a GPU, one result is compared with the CPU, and the run warns if they have little in common.
-- **Judges changes carefully.** A regression has to pass your limit *and* show in every round. If the rounds disagree, the answer is "not clear yet". If the work or the machine was different, there is no verdict.
-- **Repeats results.** Settings, environment, input digest and every sample are stored and can be exported. `edgegauge reproduce` repeats an exported run on another machine.
-- **Stays in control.** Each round is a separate process with limits for time and memory. Runs wait in a queue, can be cancelled, and survive a restart.
+- Checks a model file before use and runs one real inference on every backend. Damaged files, custom operators and links to other files are refused.
+- Times each step on its own: building the TensorRT engine, loading, first inference, inference, and end to end. You get p50, p95, p99, throughput, error rate, CPU, memory and GPU use, and temperature, clock and power where the hardware reports them.
+- Lists which operators run on the CPU and which on the GPU. ONNX Runtime can report a CUDA session while most operators run on the CPU. If the GPU does not start, it continues on the CPU, and EdgeGauge marks the backend as not available.
+- Compares one result with the CPU before every measurement on a GPU, and warns if they have little in common.
+- Calls something a regression only if it passes your limit and shows in every round. If the rounds disagree, the answer is "not clear yet". If the work or the machine was different, there is no verdict.
+- Stores settings, environment, input digest and every sample. `edgegauge reproduce` repeats an exported run on another machine.
+- Runs each round in a new process with limits for time and memory. Runs wait in a queue, can be cancelled, and survive a restart.
 
 ![A run on a Jetson Nano: latency table, engine build, loading, first inference, resources, and the distribution of all samples](docs/images/run.png)
 
@@ -117,7 +117,7 @@ The server and the command line share one service and one database. Only worker 
 
 MobileNetV2, one image per inference. The numbers are the median time of an inference (p50), without building or loading. Both machines ran the same files with the same input data, 5 rounds of 500 inferences.
 
-**Desktop PC:** Intel Core i7-12700KF, NVIDIA RTX 3090, ONNX Runtime 1.32, TensorRT 11.5
+Desktop PC: Intel Core i7-12700KF, NVIDIA RTX 3090, ONNX Runtime 1.32, TensorRT 11.5
 
 | Weights | CPU | CUDA | TensorRT |
 |---|---:|---:|---:|
@@ -126,7 +126,7 @@ MobileNetV2, one image per inference. The numbers are the median time of an infe
 | 8-bit, QOperator format | 1.17 ms | 1.58 ms, 65 of 68 nodes on the CPU | refused |
 | 8-bit, QDQ format | 5.15 ms | 3.60 ms | 0.60 ms |
 
-**Jetson Nano 2 GB:** 4 Cortex-A57 cores, Maxwell GPU, JetPack 4.6.1, power mode MAXN, ONNX Runtime 1.28, TensorRT 8.2
+Jetson Nano 2 GB: 4 Cortex-A57 cores, Maxwell GPU, JetPack 4.6.1, power mode MAXN, ONNX Runtime 1.28, TensorRT 8.2
 
 | Weights | CPU | TensorRT | CUDA, separate script ¹ |
 |---|---:|---:|---:|
@@ -137,7 +137,7 @@ MobileNetV2, one image per inference. The numbers are the median time of an infe
 
 ¹ Not a backend of EdgeGauge on this board, because current versions of ONNX Runtime have no CUDA build for it. [`ort_cuda.py`](scripts/jetson/ort_cuda.py) repeats the same procedure with ONNX Runtime 1.10 (100 inferences per round for the QDQ model).
 
-**Until the first answer**, a program also has to wait for these steps. The 32-bit model:
+Before the first result, a program has to wait until the engine is built, the model is loaded and the first inference is done. The 32-bit model:
 
 | Machine | Backend | Build the engine, once | Load | First inference | Every further inference |
 |---|---|---:|---:|---:|---:|
@@ -147,11 +147,11 @@ MobileNetV2, one image per inference. The numbers are the median time of an infe
 | Jetson Nano | CPU | | 95 ms | 56 ms | 42.9 ms |
 | Jetson Nano | TensorRT | 74.3 s | 10.6 s | 7.6 s | 14.2 ms |
 
-- **An 8-bit model "on CUDA" can be slower than on the CPU.** ONNX Runtime has no CUDA version of the operators in the QOperator format, so most of the model stays on the CPU. EdgeGauge shows this before you measure:
+An 8-bit model can be slower with CUDA than on the CPU. ONNX Runtime has no CUDA version of the operators in the QOperator format, so most of the model stays on the CPU. The model page shows this before you measure:
 
 ![Page of the 8-bit model: 65 of 68 nodes stay on the CPU when CUDA is selected](docs/images/model.png)
 
-- **Fast can be wrong.** TensorRT 8.2 accepted the 16-bit model on the Jetson and returned wrong results at full speed. EdgeGauge now works around that, and compares one result with the CPU before every measurement on a GPU.
+The Jetson had another surprise: TensorRT 8.2 accepted the 16-bit model, ran at full speed, and returned wrong results. EdgeGauge now works around that, and compares one result with the CPU before every measurement on a GPU.
 
 [All results](docs/results.md) add p95, p99, throughput, memory, temperature and power, batch sizes, several clients, and repeatability. The [raw data](results) has every sample.
 
@@ -166,7 +166,7 @@ These tools each cover a part of this:
 | [Triton Perf Analyzer](https://docs.nvidia.com/deeplearning/triton-inference-server/user-guide/docs/perf_analyzer/docs/cli.html) | Load tests of a model server | Models that run inside an application, without a server |
 | [Bencher](https://github.com/bencherdev/bencher) | Tracking any benchmark over time | Everything specific to models: inputs, devices, warm-up |
 
-EdgeGauge leaves inference to ONNX Runtime and TensorRT and adds a model registry, repeatable runs, stored samples and a verdict you can question.
+EdgeGauge leaves inference to ONNX Runtime and TensorRT. It keeps the models, repeats runs with the same settings, stores every sample, and decides from the rounds whether something got slower.
 
 ## Documentation
 
@@ -178,12 +178,12 @@ EdgeGauge leaves inference to ONNX Runtime and TensorRT and adds a model registr
 
 ## Limits
 
-- Measures speed and memory, **not accuracy**.
+- Measures speed and memory, not accuracy.
 - Backends: ONNX Runtime on CPU and CUDA, and TensorRT. OpenVINO and others are [not built yet](docs/architecture.md#add-a-backend).
 - TensorRT needs outputs of a fixed size, and the containers do not include it.
 - Input data is random. Upload of your own samples is not supported.
 - Models must be one file with tensor inputs. External weights, text inputs, sequences and maps are refused.
-- One user, one machine, no login. Do not open it to a network.
+- There is no login. Use it on your own machine and do not open it to a network.
 - GPU load and memory cover the whole device.
 
 Tested on WSL2 with Python 3.11 and 3.13, on Windows 11 without WSL (CPU), in both containers, and on a Jetson Nano 2 GB with JetPack 4.6.1. TensorRT was tested in versions 8.2.1, 10.16 and 11.5. Newer Jetson boards have not been tried.
