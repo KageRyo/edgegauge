@@ -1,14 +1,14 @@
 import { html } from "../../vendor/htm-preact.js";
 import { request, useAction, useResource } from "../api.js";
 import { BACKENDS, bytes, difference, plural, shape, when } from "../format.js";
-import { compatibility, go, Loading, mostlyOnCpu, Notice, Operators, Placement, Problem, RunForm, RunTable, Scroll, State } from "../parts.js";
+import { compatibility, go, Loading, mostlyOnCpu, Notice, Operators, Placement, Problem, RunForm, RunTable, Scroll, Shown, State } from "../parts.js";
 
 const active = (page) => page.items.some((r) => r.status === "queued" || r.status === "running");
 
 export function ModelPage({ id }) {
   const { data: model, error, reload } = useResource(`/models/${id}`);
   const { data: environment, error: busy, reload: detect } = useResource("/environment");
-  const { data: runs } = useResource(`/runs?model_id=${id}`, (page) => (active(page) ? 1500 : 0));
+  const { data: runs } = useResource(`/runs?limit=200&model_id=${id}`, (page) => (active(page) ? 1500 : 0));
   const [remove, removal] = useAction(async () => {
     const extra = runs?.total ? ` and its ${plural(runs.total, "run")}` : "";
     if (!confirm(`Delete ${model.name}:${model.version}${extra}?`)) return;
@@ -45,7 +45,7 @@ export function ModelPage({ id }) {
       </div>
       ${environment && html`<${Compatibility} model=${model} backends=${environment.backends} />`}
       <section class="box">
-        <div class="bar"><h2>Runs</h2>${runs && html`<span class="quiet small">${plural(runs.total, "run")}</span>`}</div>
+        <div class="bar"><h2>Runs</h2>${runs && html`<span class="quiet small"><${Shown} page=${runs} /></span>`}</div>
         ${runs?.items.length > 0
           ? html`<${RunTable} runs=${runs.items} showModel=${false} />`
           : html`<div class="inside quiet">${runs ? "Not measured yet." : html`<${Loading} />`}</div>`}

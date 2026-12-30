@@ -149,6 +149,7 @@ def test_first_visit_to_comparison(page, files):
     metric = page.locator("table.compare tbody").first
     expect(metric).to_contain_text("Inference p50")
     expect(metric.locator("tr")).to_have_count(2)
+    expect(metric.locator("tr").nth(1)).to_contain_text(re.compile(r"\d ms"))
     expect(metric.get_by_role("img").nth(1)).to_have_attribute(
         "aria-label", re.compile("Rounds: .+, ")
     )
@@ -318,6 +319,36 @@ def test_sorting_and_picking_runs(page, files):
     p50.get_by_role("button").press("Enter")
     expect(p50).to_have_attribute("aria-sort", "descending")
     assert [name for name in rows(page) if name.startswith("sort")] == ["sort:2", "sort:1"]
+
+
+def test_long_histories_say_what_is_shown(page, files):
+    """Only the newest runs are loaded. A model with an older one must not look unmeasured."""
+    add_model(page, files("old.onnx", b.linear()), "1", name="old")
+    expect(page.get_by_role("heading", name="old:1")).to_be_visible()
+    measure(page, "20")
+    expect(page.get_by_text("Completed")).to_be_visible(timeout=30_000)
+    # 2 rounds of 20, once for inference and once for end to end
+    failed = page.get_by_role("row", name="Failed")
+    expect(failed).to_contain_text("Of 80: 40 inference, 40 end to end")
+    add_model(page, files("new.onnx", b.linear(scale=5.0)), "1", name="unmeasured")
+    expect(page.get_by_role("heading", name="unmeasured:1")).to_be_visible()
+
+    def newest(route):
+        """Answer as if many newer runs of other models had pushed these ones out."""
+        content = route.fetch().json()
+        items = [r for r in content["items"] if r["model_name"] != "old"][:1]
+        route.fulfill(json={**content, "items": items, "total": 350})
+
+    page.route(re.compile(r"/runs\?limit=(100|200&)$"), newest)
+    page.goto("/#/models")
+    expect(page.get_by_role("row", name="Benchmark old:1")).to_contain_text("ms on CPU")
+    expect(page.get_by_role("row", name="Benchmark unmeasured:1")).to_contain_text("Never")
+    page.goto("/#/runs")
+    expect(page.get_by_text(re.compile(r"Showing the newest \d of 350 runs"))).to_be_visible()
+    expect(page.get_by_text("Filter by model or status to find older ones.")).to_be_visible()
+    page.get_by_role("combobox", name="Model").select_option(label="old:1")
+    expect(page.locator("table tbody tr")).to_have_count(1)
+    expect(page.get_by_text("1 run.")).to_be_visible()
 
 
 def test_missing_things_say_what_to_do(page):

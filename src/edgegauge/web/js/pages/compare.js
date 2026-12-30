@@ -212,12 +212,18 @@ function Metrics({ result, names, limits, setLimits }) {
   `;
 }
 
+/** Times of 10 seconds and more are easier to read in seconds. All runs of a metric get the same unit. */
+function unitOf({ unit }, values) {
+  return unit === "ms" && Math.max(...values.filter(Boolean)) >= 10_000 ? ["s", 1 / 1000] : [unit, 1];
+}
+
 function Metric({ found, names, judged, limit, limits, setLimits }) {
   const any = found.find(Boolean);
   const rows = names.map((name, i) => {
     const m = i ? found[i - 1] : any;
     return { name, value: i ? m?.candidate : m.baseline, rounds: (i ? m?.candidate_rounds : m.baseline_rounds) ?? [], m: i ? m : null };
   });
+  const [unit, scale] = unitOf(any, rows.map((r) => r.value));
   const sign = any.lower_is_better ? 1 : -1;
   const line = judged && any.threshold_pct !== null && any.baseline ? any.baseline * (1 + (sign * any.threshold_pct) / 100) : null;
   const top = Math.max(...rows.flatMap((r) => [r.value ?? 0, ...r.rounds]), line ?? 0) * 1.03;
@@ -228,10 +234,10 @@ function Metric({ found, names, judged, limit, limits, setLimits }) {
           ${i === 0 &&
           html`<th rowspan=${rows.length} scope="rowgroup">
             ${any.label}
-            <small>${any.unit}, ${any.lower_is_better ? "lower" : "higher"} is better</small>
+            <small>${any.lower_is_better ? "Lower" : "Higher"} is better</small>
           </th>`}
           <td><${Name} i=${i}>${name}<//></td>
-          <td class="num main">${value ? number(value) : ""}</td>
+          <td class="num"><b>${value ? number(value * scale) : ""}</b>${value ? html` <span class="quiet">${unit}</span>` : ""}</td>
           <td class="num">${m && m.change_pct !== null ? change(m.change_pct) : ""}</td>
           ${i === 0 &&
           html`<td class="allowed" rowspan=${rows.length}>
@@ -253,7 +259,7 @@ function Metric({ found, names, judged, limit, limits, setLimits }) {
           </td>`}
           <td>${m?.verdict && html`<${State} icon=${RESULTS[m.verdict].icon} tone=${RESULTS[m.verdict].tone}>${RESULTS[m.verdict].text}<//>`}</td>
           <td class="strip">
-            ${value > 0 && html`<${Strip} value=${value} rounds=${rounds} top=${top} color=${SERIES[i]} limit=${line} unit=${any.unit} />`}
+            ${value > 0 && html`<${Strip} value=${value} rounds=${rounds} top=${top} color=${SERIES[i]} limit=${line} unit=${unit} scale=${scale} />`}
           </td>
         </tr>`,
       )}

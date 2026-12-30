@@ -1,11 +1,11 @@
-import { html, useState } from "../../vendor/htm-preact.js";
+import { html, useEffect, useState } from "../../vendor/htm-preact.js";
 import { request, useAction, useResource } from "../api.js";
 import { BACKENDS, bytes, ms, plural, when } from "../format.js";
 import { Field, go, Loading, mostlyOnCpu, Notice, Problem, Scroll, Status } from "../parts.js";
 
 export function ModelsPage() {
   const { data: models, error, reload } = useResource("/models");
-  const { data: runs } = useResource("/runs?limit=100");
+  const latest = useLatest(models);
   const [adding, setAdding] = useState(false);
   const empty = models?.length === 0;
   return html`
@@ -17,14 +17,41 @@ export function ModelsPage() {
       <${Problem} error=${error} retry=${reload} />
       ${!models && !error && html`<${Loading} />`}
       ${(adding || empty) && html`<${AddModel} first=${empty} onCancel=${empty ? null : () => setAdding(false)} />`}
-      ${models?.length > 0 && html`<${ModelTable} models=${models} runs=${runs} />`}
+      ${models?.length > 0 && html`<${ModelTable} models=${models} latest=${latest} />`}
     </div>
   `;
 }
 
-function ModelTable({ models, runs }) {
-  const latest = new Map();
-  for (const run of runs?.items ?? []) if (!latest.has(run.model_id)) latest.set(run.model_id, run);
+/**
+ * The last run of every model by its id, null if there is none. The newest runs cover most models.
+ * The others are asked for one by one, so that an old result is never taken for a missing one.
+ */
+function useLatest(models) {
+  const [latest, setLatest] = useState(new Map());
+  useEffect(() => {
+    if (!models?.length) return undefined;
+    let current = true;
+    const add = (id, run) => current && setLatest((old) => new Map(old).set(id, run));
+    const load = async () => {
+      const newest = await request("GET", "/runs?limit=100");
+      const found = new Map();
+      for (const run of newest.items) if (!found.has(run.model_id)) found.set(run.model_id, run);
+      const complete = newest.total <= newest.items.length;
+      for (const { id } of models) if (complete && !found.has(id)) found.set(id, null);
+      if (current) setLatest(found);
+      for (const { id } of models)
+        if (current && !found.has(id)) add(id, (await request("GET", `/runs?limit=1&model_id=${id}`)).items[0] ?? null);
+    };
+    // The list of models is useful without this column.
+    load().catch(() => {});
+    return () => {
+      current = false;
+    };
+  }, [models]);
+  return latest;
+}
+
+function ModelTable({ models, latest }) {
   return html`
     <section class="box">
       <${Scroll} label="Models">
@@ -55,7 +82,7 @@ function ModelTable({ models, runs }) {
                     ${run
                       ? html`<a href=${`#/runs/${run.id}`}>${latency ? `${ms(latency.p50)} on ${BACKENDS[run.config.backend] ?? run.config.backend}` : html`<${Status} run=${run} />`}</a>
                           <small>${when(run.created_at)}</small>`
-                      : runs && html`<span class="quiet">${runs.total > runs.items.length ? "Not recently" : "Never"}</span>`}
+                      : run === null && html`<span class="quiet">Never</span>`}
                   </td>
                   <td class="num wide"><a class="button" href=${`#/models/${m.id}`} aria-label=${`Benchmark ${m.name}:${m.version}`}>Benchmark</a></td>
                 </tr>

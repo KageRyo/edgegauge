@@ -139,6 +139,14 @@ function settings({ backend, batch_size: batch, concurrency }) {
 
 export const MOST = 4;
 
+/** How many runs a list shows. Long histories are loaded in part, and the list says so. */
+export function Shown({ page }) {
+  const [here, all] = [page.items.length, page.total].map((n) => n.toLocaleString("en-US"));
+  return page.total > page.items.length
+    ? html`<span>Showing the newest <b>${here}</b> of <b>${all}</b> runs.</span>`
+    : html`<span><b>${all}</b> ${page.total === 1 ? "run" : "runs"}.</span>`;
+}
+
 const SORTS = {
   model: (r) => `${r.model_name}:${r.model_version}`,
   backend: (r) => r.config.backend,

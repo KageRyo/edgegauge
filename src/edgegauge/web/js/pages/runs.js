@@ -1,7 +1,7 @@
 import { html, useState } from "../../vendor/htm-preact.js";
 import { useResource } from "../api.js";
 import { BACKENDS } from "../format.js";
-import { go, Loading, MOST, Problem, RunTable } from "../parts.js";
+import { go, Loading, MOST, Problem, RunTable, Shown } from "../parts.js";
 
 const active = (page) => page.items.some((r) => r.status === "queued" || r.status === "running");
 const STATUSES = { queued: "Waiting", running: "Running", completed: "Completed", failed: "Failed", cancelled: "Cancelled" };
@@ -43,8 +43,10 @@ export function RunsPage() {
       <section class="box">
         <div class="bar">
           <span>
-            ${runs && html`<b>${runs.total.toLocaleString("en-US")}</b> ${runs.total === 1 ? "run" : "runs"}. `}
-            <span class="quiet">Select two or more to compare.</span>
+            ${runs && html`<${Shown} page=${runs} />`}
+            ${" "}<span class="quiet">
+              ${runs?.total > runs?.items.length ? "Filter by model or status to find older ones. " : ""}Select two or more to compare.
+            </span>
           </span>
           <div class="row">
             <label>
@@ -72,7 +74,7 @@ export function RunsPage() {
           No run matches these filters. <button class="link" onClick=${() => setFilter({ model_id: "", status: "" })}>Show all runs</button>
         </p>`}
         ${runs?.total > runs?.items.length &&
-        html`<p class="bar foot small quiet">The newest ${runs.items.length} of ${runs.total}. Sorting covers these. The CSV has all.</p>`}
+        html`<p class="bar foot small quiet"><span>Sorting covers the ${runs.items.length} runs shown. The CSV has all ${runs.total.toLocaleString("en-US")}.</span></p>`}
       </section>
     </div>
   `;

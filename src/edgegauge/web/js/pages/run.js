@@ -103,6 +103,12 @@ function Progress({ run }) {
 
 const known = (value) => Number.isFinite(value);
 
+/** Both stages are measured, each with the same number of inferences. */
+function measured({ samples, errors }) {
+  const count = (n) => n.toLocaleString("en-US");
+  return `${count(errors.total)}: ${count(samples)} inference, ${count(errors.total - samples)} end to end`;
+}
+
 /** Every number of a run, as rows with a name, its conditions and what was measured */
 function measurements(s) {
   const { inference, end_to_end: total } = s.latency_ms;
@@ -122,7 +128,7 @@ function measurements(s) {
     ["Throughput and errors", [
       { name: "Inference", note: "Items, all clients together", unit: "items/s", typical: s.throughput.items_per_second },
       { name: "End to end", note: "Items, all clients together", unit: "items/s", typical: s.throughput.end_to_end_items_per_second },
-      { name: "Failed", note: `Of ${plural(s.errors.total, "inference")}`, unit: "", typical: s.errors.count },
+      { name: "Failed", note: `Of ${measured(s)}`, unit: "", typical: s.errors.count },
     ]],
     ["Resources during inference", [
       { name: "CPU", note: `Mean, ${percent(cpu.utilization_pct)} of this machine`, unit: "cores", typical: cpu.cores_used },
@@ -227,7 +233,7 @@ function Results({ run }) {
     html`<${Notice} kind="warning">${s.warnings.map((w) => html`<p>${w.message}</p>`)}<//>`}
     ${s.errors.count > 0 &&
     html`<${Notice} kind="error">
-      <b>${s.errors.count} of ${plural(s.errors.total, "inference")} failed (${percent(s.errors.rate * 100, 1)}).</b>
+      <b>${plural(s.errors.count, "inference")} failed (${percent(s.errors.rate * 100, 1)} of ${measured(s)}).</b>
       ${" "}Latency covers the successful ones only. ${s.errors.messages[0]}
     <//>`}
     <${Measurements} run=${run} />

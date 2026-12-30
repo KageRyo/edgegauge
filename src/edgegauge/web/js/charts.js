@@ -167,9 +167,9 @@ export function Legend({ items }) {
  * One value of a run and its rounds, on a scale that starts at 0 and ends at `top`. All runs of a
  * metric share the scale. The dashed line is the limit.
  */
-export function Strip({ value, rounds, top, color, limit, unit }) {
+export function Strip({ value, rounds, top, color, limit, unit, scale = 1 }) {
   const at = (v) => `${Math.min(100, (v / top) * 100)}%`;
-  const text = `${number(value)} ${unit}. Rounds: ${rounds.map(number).join(", ")}`;
+  const text = `${number(value * scale)} ${unit}. Rounds: ${rounds.map((r) => number(r * scale)).join(", ")}`;
   return html`
     <svg role="img" aria-label=${text}>
       <title>${text}</title>
