@@ -89,9 +89,7 @@ class TensorRtBackend:
         else:
             # Before version 10 the builder picks the precision, among those it is allowed to use.
             network = builder.create_network(1 << int(flags.EXPLICIT_BATCH))
-            constants = [a.t for n in parsed.graph.node for a in n.attribute if a.HasField("t")]
-            kinds = {t.data_type for t in [*parsed.graph.initializer, *constants]}
-            if onnx.TensorProto.FLOAT16 in kinds:
+            if _widen(parsed):
                 config.set_flag(trt.BuilderFlag.FP16)
             if any(n.op_type == "QuantizeLinear" for n in parsed.graph.node):
                 config.set_flag(trt.BuilderFlag.INT8)
@@ -110,7 +108,9 @@ class TensorRtBackend:
         engine = builder.build_serialized_network(network, config)
         if engine is None:
             raise ValueError(f"TensorRT cannot compile this model. {logger.explain()}")
-        return bytes(engine)
+        # Old versions list the outputs in an order of their own, so the right one goes along.
+        order = json.dumps([o.name for o in parsed.graph.output]).encode()
+        return len(order).to_bytes(4, "little") + order + bytes(engine)
 
     def load(
         self,
@@ -121,13 +121,15 @@ class TensorRtBackend:
         clients: int = 1,
     ) -> TensorRtSession:
         """Open an engine made by `build`. Threads and graph optimization are ORT settings."""
-        return TensorRtSession(model if isinstance(model, bytes) else model.read_bytes(), clients)
+        content = model if isinstance(model, bytes) else model.read_bytes()
+        end = 4 + int.from_bytes(content[:4], "little")
+        return TensorRtSession(content[end:], json.loads(content[4:end]), clients)
 
 
 class TensorRtSession:
     """One engine, with an execution context per client because a context is not thread-safe."""
 
-    def __init__(self, content: bytes, clients: int) -> None:
+    def __init__(self, content: bytes, outputs: list[str], clients: int) -> None:
         trt = _import()
         self._cuda = _Cuda()
         self._cuda.use()
@@ -138,6 +140,7 @@ class TensorRtSession:
         if self._engine is None:
             raise ValueError(f"TensorRT cannot open the engine. {self._logger.explain()}")
         tensors = list(_tensors(trt, self._engine))
+        order = {name: position for position, name in enumerate(outputs)}
         for tensor in tensors:
             if any(size < 0 for size in tensor.shape):
                 raise ValueError(
@@ -146,7 +149,7 @@ class TensorRtSession:
                 )
         self._idle: queue.SimpleQueue[_Context] = queue.SimpleQueue()
         for _ in range(clients):
-            self._idle.put(_Context(self._cuda, self._engine, tensors))
+            self._idle.put(_Context(self._cuda, self._engine, tensors, order))
 
     def run(self, feeds: Feeds) -> list[np.ndarray[Any, Any]]:
         context = self._idle.get()
@@ -201,8 +204,11 @@ def _tensors(trt: Any, engine: Any) -> Iterator[_Tensor]:
 class _Context:
     """Buffers on the GPU, a stream and an execution context for one caller at a time."""
 
-    def __init__(self, cuda: _Cuda, engine: Any, tensors: list[_Tensor]) -> None:
+    def __init__(
+        self, cuda: _Cuda, engine: Any, tensors: list[_Tensor], order: dict[str, int]
+    ) -> None:
         self._cuda = cuda
+        self._order = order
         self._context = engine.create_execution_context()
         if self._context is None:
             raise RuntimeError("TensorRT could not allocate memory for an execution context.")
@@ -215,7 +221,7 @@ class _Context:
 
     def run(self, feeds: Feeds) -> list[np.ndarray[Any, Any]]:
         self._cuda.use()
-        results = []
+        results: dict[str, np.ndarray[Any, Any]] = {}
         for tensor, address in self._buffers:
             if tensor.is_input:
                 if tensor.name not in feeds:
@@ -241,9 +247,9 @@ class _Context:
             if not tensor.is_input:
                 array = np.empty(tensor.shape, dtype=tensor.dtype)
                 self._cuda.copy_out(array, address, self._stream)
-                results.append(array)
+                results[tensor.name] = array
         self._cuda.wait(self._stream)
-        return results
+        return [results[name] for name in sorted(results, key=self._order.__getitem__)]
 
 
 class _Cuda:
@@ -308,6 +314,32 @@ class _Cuda:
 
     def wait(self, stream: int) -> None:
         self._call("cuStreamSynchronize", ctypes.c_void_p(stream))
+
+
+def _widen(model: Any) -> bool:
+    """Turn 16-bit constants into 32-bit ones and say whether there were any.
+
+    TensorRT 8 accepts 16-bit weights and then calculates wrong results with them: MobileNetV2 on
+    a Jetson Nano had nothing in common with the CPU. Given the same weights in 32 bits, it may
+    still use its 16-bit kernels, and the results are right.
+    """
+    from onnx import TensorProto, numpy_helper
+
+    nodes = model.graph.node
+    attributes = [a for n in nodes for a in n.attribute]
+    constants = [*model.graph.initializer, *(a.t for a in attributes if a.HasField("t"))]
+    narrow = [t for t in constants if t.data_type == TensorProto.FLOAT16]
+    for tensor in narrow:
+        wide = numpy_helper.to_array(tensor).astype(np.float32)
+        tensor.CopyFrom(numpy_helper.from_array(wide, tensor.name))
+    for node in nodes:
+        for attribute in node.attribute:
+            if (node.op_type, attribute.name, attribute.i) == ("Cast", "to", TensorProto.FLOAT16):
+                attribute.i = TensorProto.FLOAT
+    for value in [*model.graph.input, *model.graph.output]:
+        if value.type.tensor_type.elem_type == TensorProto.FLOAT16:
+            value.type.tensor_type.elem_type = TensorProto.FLOAT
+    return bool(narrow)
 
 
 def _import() -> Any:
