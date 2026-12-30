@@ -51,7 +51,7 @@ $ edgegauge gate released.onnx candidate.onnx --max-p50 15 --output report.json
 - uses: actions/checkout@v7
 - uses: astral-sh/setup-uv@v10.4.2
 - run: >
-    uvx --from "edgegauge[cpu] @ git+https://github.com/KageRyo/edgegauge@v0.1.1"
+    uvx --from "edgegauge[cpu] @ git+https://github.com/KageRyo/edgegauge@v0.1.2"
     edgegauge gate released.onnx candidate.onnx --rounds 7 --output report.json
 ```
 
