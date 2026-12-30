@@ -3,7 +3,7 @@
 import builders as b
 import pytest
 
-from edgegauge.gpu import GpuMonitor, _first_cuda_device
+from edgegauge.gpu import NvmlMonitor, TegraMonitor, _first_cuda_device
 from edgegauge.schemas import RunStatus
 from edgegauge.supervisor import run_worker
 
@@ -37,7 +37,33 @@ def test_readings_follow_the_device_that_cuda_sees(monkeypatch):
     monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "GPU-abd")  # Shortened, as CUDA allows.
     assert _first_cuda_device(Nvml) == 2
     monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "-1")
-    assert not GpuMonitor().available
+    assert not NvmlMonitor().available
+
+
+def test_jetson_readings_come_from_its_drivers(tmp_path):
+    files = {
+        "sys/devices/gpu.0/load": "874\n",
+        "sys/devices/gpu.0/devfreq/57000000.gpu/cur_freq": "921600000\n",
+        "sys/class/thermal/thermal_zone1/type": "CPU-therm\n",
+        "sys/class/thermal/thermal_zone1/temp": "61000\n",
+        "sys/class/thermal/thermal_zone2/type": "GPU-therm\n",
+        "sys/class/thermal/thermal_zone2/temp": "54500\n",
+        "proc/device-tree/compatible": "nvidia,jetson-nano\0nvidia,tegra210\0",
+        "etc/nv_tegra_release": "# R32 (release), REVISION: 7.1, GCID: 1, BOARD: t210ref\n",
+    }
+    assert not TegraMonitor(tmp_path).available
+    for name, text in files.items():
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+    monitor = TegraMonitor(tmp_path)
+    assert monitor.available
+    assert monitor.describe() == {
+        "name": "NVIDIA tegra210 integrated GPU",
+        "driver": "L4T 32.7.1",
+        "memory_mb": None,
+    }
+    assert monitor.read() == {"gpu_pct": 87.4, "gpu_mhz": 921.6, "gpu_temp_c": 54.5}
 
 
 @pytest.mark.gpu

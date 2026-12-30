@@ -17,12 +17,14 @@ from typing import IO, Any
 import psutil
 
 from edgegauge.errors import EdgeGaugeError
-from edgegauge.gpu import GpuMonitor
+from edgegauge.gpu import GpuMonitor, open_monitor, read_temperature, thermal_zone
 
 MIB = 1024 * 1024
 SAMPLE_INTERVAL = 0.1
 CANCEL_POLL_INTERVAL = 0.3
 MAX_TIMELINE_POINTS = 300
+# Names of the processor's sensor on Jetson, Raspberry Pi and PCs
+CPU_SENSORS = ("CPU-therm", "cpu-thermal", "x86_pkg_temp")
 
 # Workers get only what Python, the dynamic linker and CUDA need, so that tokens or other
 # secrets in the server's environment are out of reach.
@@ -53,7 +55,7 @@ def run_worker(
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Run one task to its end. Returns the worker's result and the resources it used."""
     payload = {**task, "limit_mb": None if gpu else memory_mb}
-    monitor = GpuMonitor() if gpu else None
+    monitor = open_monitor() if gpu else None
     process = subprocess.Popen(
         [sys.executable, "-P", "-m", "edgegauge.worker"],
         stdin=subprocess.PIPE,
@@ -173,6 +175,7 @@ class _Watch:
     def __init__(self, monitor: GpuMonitor | None) -> None:
         self.phase = "starting"
         self._monitor = monitor
+        self._cpu_sensor = thermal_zone(*CPU_SENSORS)
         self._gpu_before = monitor.memory_used_mb() if monitor else None
         self._started = time.monotonic()
         self._last = 0.0
@@ -206,6 +209,7 @@ class _Watch:
             "phase": self.phase,
             "rss_mb": round(rss_mb, 1),
             "cpu_cores": round(cpu / 100, 2),
+            "cpu_temp_c": read_temperature(self._cpu_sensor),
         }
         if self._monitor:
             point |= self._monitor.read()
@@ -214,24 +218,34 @@ class _Watch:
 
     def report(self, result: dict[str, Any]) -> dict[str, Any]:
         if "cpu_ns" not in result:
-            return {}
+            return {"memory": {"peak_mb": self._peak_mb}}
         cores = result["cpu_ns"] / result["inference"]["wall_ns"]
-        measuring = [p for p in self._points if p["phase"] == "measuring"]
+
+        def readings(field: str, *, measuring: bool = True) -> list[float]:
+            points = (p for p in self._points if not measuring or p["phase"] == "measuring")
+            return [p[field] for p in points if p.get(field) is not None]
+
+        def mean(values: list[float]) -> float | None:
+            return sum(values) / len(values) if values else None
+
         gpu = None
         if self._monitor and self._monitor.available:
-            loads = [p["gpu_pct"] for p in measuring if p.get("gpu_pct") is not None]
-            used = [p["gpu_mem_mb"] for p in self._points if p.get("gpu_mem_mb") is not None]
+            loads = readings("gpu_pct")
             gpu = {
-                "utilization_mean_pct": sum(loads) / len(loads) if loads else None,
-                "utilization_max_pct": max(loads) if loads else None,
+                "utilization_mean_pct": mean(loads),
+                "utilization_max_pct": max(loads, default=None),
                 "memory_before_mb": self._gpu_before,
-                "memory_peak_mb": max(used) if used else None,
+                "memory_peak_mb": max(readings("gpu_mem_mb", measuring=False), default=None),
+                "clock_mean_mhz": mean(readings("gpu_mhz")),
+                "temperature_max_c": max(readings("gpu_temp_c"), default=None),
+                "power_mean_w": mean(readings("gpu_power_w")),
             }
         step = max(1, -(-len(self._points) // MAX_TIMELINE_POINTS))
         return {
             "cpu": {
                 "cores_used": cores,
                 "utilization_pct": cores / (psutil.cpu_count() or 1) * 100,
+                "temperature_max_c": max(readings("cpu_temp_c"), default=None),
             },
             "memory": {
                 "before_load_mb": result["before_load_mb"],

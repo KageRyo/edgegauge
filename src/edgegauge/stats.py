@@ -168,6 +168,7 @@ def _combine_resources(items: list[dict[str, Any]]) -> dict[str, Any]:
         "cpu": {
             "cores_used": mean("cpu", "cores_used"),
             "utilization_pct": mean("cpu", "utilization_pct"),
+            "temperature_max_c": peak("cpu", "temperature_max_c"),
         },
         "memory": {
             "before_load_mb": mean("memory", "before_load_mb"),
@@ -179,6 +180,9 @@ def _combine_resources(items: list[dict[str, Any]]) -> dict[str, Any]:
             "utilization_max_pct": peak("gpu", "utilization_max_pct"),
             "memory_before_mb": mean("gpu", "memory_before_mb"),
             "memory_peak_mb": peak("gpu", "memory_peak_mb"),
+            "clock_mean_mhz": mean("gpu", "clock_mean_mhz"),
+            "temperature_max_c": peak("gpu", "temperature_max_c"),
+            "power_mean_w": mean("gpu", "power_mean_w"),
         }
         if has_gpu
         else None,

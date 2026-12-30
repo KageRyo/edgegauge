@@ -7,6 +7,7 @@ import json
 import math
 import os
 import platform
+import re
 import sys
 from pathlib import Path
 from typing import Any
@@ -15,7 +16,7 @@ import psutil
 
 from edgegauge.backends import BACKENDS
 from edgegauge.errors import EdgeGaugeError
-from edgegauge.gpu import GpuMonitor
+from edgegauge.gpu import open_monitor
 from edgegauge.supervisor import run_worker
 
 MIB = 1024 * 1024
@@ -30,13 +31,14 @@ HARDWARE_KEYS = (
     "memory_limit_mb",
     "container",
     "gpu_name",
+    "power_mode",
 )
 
 
 def capture(*, timeout: float, memory_mb: int) -> dict[str, Any]:
     """Collect everything once. Starts worker processes, so it takes a second or two."""
     runtime, _ = run_worker({"task": "runtime"}, timeout=timeout, memory_mb=memory_mb)
-    monitor = GpuMonitor()
+    monitor = open_monitor()
     gpu = monitor.describe()
     monitor.close()
     backends = []
@@ -64,6 +66,7 @@ def capture(*, timeout: float, memory_mb: int) -> dict[str, Any]:
         "memory_gb": round(psutil.virtual_memory().total / 1024**3),
         "memory_limit_mb": _memory_limit_mb(),
         "container": _in_container(),
+        "power_mode": _power_mode(),
         "cpu_governor": _read("/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor"),
         "gpu": gpu,
         "gpu_name": gpu["name"] if gpu else None,
@@ -75,7 +78,10 @@ def capture(*, timeout: float, memory_mb: int) -> dict[str, Any]:
 
 
 def fingerprint(described: dict[str, Any]) -> str:
-    text = json.dumps({k: described.get(k) for k in HARDWARE_KEYS}, sort_keys=True)
+    values = {k: described.get(k) for k in HARDWARE_KEYS}
+    if values["power_mode"] is None:
+        del values["power_mode"]  # Added later. Fingerprints of other machines stay the same.
+    text = json.dumps(values, sort_keys=True)
     return hashlib.sha256(text.encode()).hexdigest()[:12]
 
 
@@ -115,9 +121,9 @@ def _cpu_name() -> str:
         info = _read("/proc/cpuinfo") or ""
         pairs = (line.partition(":") for line in info.splitlines())
         fields = {key.strip(): value.strip() for key, _, value in pairs}
-        # ARM boards have no "model name"; the device tree names the board instead.
+        # ARM boards have no "model name", or only a generic one. The device tree names the board.
         board = (_read("/proc/device-tree/model") or "").strip("\0")
-        return fields.get("model name") or board or fields.get("Model") or platform.machine()
+        return board or fields.get("model name") or fields.get("Model") or platform.machine()
     if sys.platform == "win32":
         import winreg
 
@@ -125,6 +131,16 @@ def _cpu_name() -> str:
         with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, path) as key:
             return str(winreg.QueryValueEx(key, "ProcessorNameString")[0]).strip()
     return platform.processor() or platform.machine()
+
+
+def _power_mode() -> str | None:
+    """Jetson only: the mode set with nvpmodel, which limits clocks and the number of cores."""
+    active = re.search(r"pmode:(\d+)", _read("/var/lib/nvpmodel/status") or "")
+    if not active:
+        return None
+    names = re.findall(r"POWER_MODEL ID=(\d+) NAME=(\S+)", _read("/etc/nvpmodel.conf") or "")
+    number = int(active[1])
+    return next((name for index, name in names if int(index) == number), f"mode {number}")
 
 
 def _memory_limit_mb() -> int | None:
