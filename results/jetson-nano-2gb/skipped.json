@@ -1,0 +1,37 @@
+[
+  {
+    "version": "fp32",
+    "backend": "cuda",
+    "reason": "The installed ONNX Runtime package was built without CUDAExecutionProvider."
+  },
+  {
+    "version": "fp16",
+    "backend": "cpu",
+    "reason": "The CPU has no 16-bit arithmetic. This would time conversions."
+  },
+  {
+    "version": "fp16",
+    "backend": "cuda",
+    "reason": "The installed ONNX Runtime package was built without CUDAExecutionProvider."
+  },
+  {
+    "version": "int8",
+    "backend": "cuda",
+    "reason": "The installed ONNX Runtime package was built without CUDAExecutionProvider."
+  },
+  {
+    "version": "int8",
+    "backend": "tensorrt",
+    "reason": "TensorRT cannot read this model. Operator QuantizeLinear: Assertion failed: shiftIsAllZeros(zeroPoint) && \"TRT only supports symmetric quantization - zeroPt must be all zeros\""
+  },
+  {
+    "version": "int8-qdq",
+    "backend": "cuda",
+    "reason": "The installed ONNX Runtime package was built without CUDAExecutionProvider."
+  },
+  {
+    "version": "int8-qdq",
+    "backend": "tensorrt",
+    "reason": "TensorRT cannot compile this model. 9: [standardEngineBuilder.cpp::buildEngine::1631] Error Code 9: Internal Error (Networks with QuantizeLayer/DequantizeLayer layers require hardware with Int8 support.) 2: [builder.cpp::buildSerializedNetwork::609] Error Code 2: Internal Error (Assertion enginePtr != nullptr failed. )"
+  }
+]

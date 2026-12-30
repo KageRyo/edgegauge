@@ -1,0 +1,12 @@
+[
+  {
+    "version": "fp16",
+    "backend": "cpu",
+    "reason": "The CPU has no 16-bit arithmetic. This would time conversions."
+  },
+  {
+    "version": "int8",
+    "backend": "tensorrt",
+    "reason": "TensorRT cannot read this model. Operator QuantizeLinear: Assertion failed: shiftIsAllZeros(zeroPoint): Non-zero zero point is not supported. Please set kENABLE_UINT8_AND_ASYMMETRIC_QUANTIZATION_DLA to enable asymmetric quantization if it is on DLA."
+  }
+]
