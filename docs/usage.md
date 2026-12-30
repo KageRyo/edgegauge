@@ -48,9 +48,11 @@ $ edgegauge gate released.onnx candidate.onnx --max-p50 15 --output report.json
 | 2 | Not measured: broken model, wrong option, failed run |
 
 ```yaml
-- uses: astral-sh/setup-uv@v10
-- run: git clone --depth 1 https://github.com/OWNER/edgegauge && uv sync --project edgegauge --extra cpu
-- run: uv run --project edgegauge edgegauge gate released.onnx candidate.onnx --rounds 7 --output report.json
+- uses: actions/checkout@v7
+- uses: astral-sh/setup-uv@v10.4.2
+- run: >
+    uvx --from "edgegauge[cpu] @ git+https://github.com/KageRyo/edgegauge@v0.1.0"
+    edgegauge gate released.onnx candidate.onnx --rounds 7 --output report.json
 ```
 
 Shared CI machines are noisy. Start with limits of 15 to 20% and at least five rounds.

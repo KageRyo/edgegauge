@@ -1,25 +1,14 @@
 # EdgeGauge
 
+[![CI](https://github.com/KageRyo/edgegauge/actions/workflows/ci.yml/badge.svg)](https://github.com/KageRyo/edgegauge/actions/workflows/ci.yml)
+
 Is the new version of your model faster on *your* device, and by how much?
 
-EdgeGauge registers ONNX models, measures them under repeatable settings, and compares versions, runtimes, or batch sizes. It runs on your own machine, from a PC with a graphics card down to a Jetson Nano, with a web interface, an HTTP API and a command line that can fail a CI job when a model gets slower.
+EdgeGauge measures ONNX models on your own hardware, keeps every result, and tells you whether a change made them slower. You can compare model versions, runtimes (ONNX Runtime on CPU and CUDA, TensorRT) and batch sizes, in a web interface, on the command line, or as a check in CI. It runs on Linux and Windows, from a PC with a graphics card down to a Jetson Nano.
 
 [中文說明](README.zh-TW.md)
 
 ![Comparison of a 32-bit and an 8-bit model, with the verdict, all metrics and the values of each round](docs/images/compare.png)
-
-## Why another benchmark tool
-
-There are good tools for parts of this:
-
-| Tool | Good at | What is left to you |
-|---|---|---|
-| [`onnxruntime_perf_test`](https://github.com/microsoft/onnxruntime/tree/main/onnxruntime/test/perftest) | Timing one model in ONNX Runtime | Keeping results, comparing them, deciding whether a change is real |
-| [MLPerf Inference](https://github.com/mlcommons/inference) | Official, audited results with fixed tasks and scenarios | Quick checks of your own model during development |
-| [Triton Perf Analyzer](https://docs.nvidia.com/deeplearning/triton-inference-server/user-guide/docs/perf_analyzer/docs/cli.html) | Load tests of a model server | Models that run inside an application, without a server |
-| [Bencher](https://github.com/bencherdev/bencher) | Tracking any benchmark over time | Everything specific to models: inputs, devices, warm-up |
-
-EdgeGauge covers the step in between. It uses ONNX Runtime and TensorRT for inference and adds a model registry, repeatable runs, stored samples and a verdict you can question.
 
 ## Quick start
 
@@ -27,29 +16,73 @@ You need [uv](https://docs.astral.sh/uv/). It also installs Python if necessary.
 
 ```console
 $ git clone https://github.com/KageRyo/edgegauge && cd edgegauge
-$ uv sync --extra cpu            # NVIDIA GPU: --extra gpu, and --extra tensorrt on Linux (4 GB)
+$ uv sync --extra cpu
 $ uv run --no-sync python examples/fetch_models.py
+```
+
+The last line downloads three public models (Apache-2.0, 17 MB) and checks their SHA-256. Without internet access, `examples/make_models.py` creates two small ones.
+
+| Hardware | Install |
+|---|---|
+| CPU | `uv sync --extra cpu` |
+| NVIDIA GPU | `uv sync --extra gpu` |
+| NVIDIA GPU with TensorRT, Linux only | `uv sync --extra gpu --extra tensorrt` (4 GB more) |
+| Jetson Nano, JetPack 4.6 | [EdgeGauge on a Jetson](docs/jetson.md) |
+
+### Web interface
+
+```console
 $ uv run --no-sync edgegauge serve
 ```
 
-Open <http://127.0.0.1:8765>, add `data/models/mobilenetv2-12.onnx`, and start a benchmark.
+Open <http://127.0.0.1:8765>, add `data/models/mobilenetv2-12.onnx`, choose a backend and start a benchmark. Do the same with `mobilenetv2-12-int8.onnx`, then select both runs on the Runs page to compare them.
 
-`fetch_models.py` downloads three public models (Apache-2.0, 17 MB) and checks their SHA-256. Without internet access, `examples/make_models.py` creates two small ones.
-
-**On a Jetson:** see [EdgeGauge on a Jetson](docs/jetson.md).
-
-**With Docker:**
+With Docker instead:
 
 ```console
 $ docker compose up --build                                          # CPU
 $ docker compose -f compose.yaml -f compose.gpu.yaml up --build      # NVIDIA GPU
 ```
 
-**Without the web interface:**
+### Command line
 
 ```console
-$ uv run --no-sync edgegauge gate data/models/mobilenetv2-12.onnx data/models/mobilenetv2-12-int8.onnx
+$ uv run --no-sync edgegauge models add data/models/mobilenetv2-12.onnx --name mobilenetv2 --version fp32
+$ uv run --no-sync edgegauge models add data/models/mobilenetv2-12-int8.onnx --name mobilenetv2 --version int8
+$ uv run --no-sync edgegauge run mobilenetv2:fp32
+$ uv run --no-sync edgegauge run mobilenetv2:int8
+$ uv run --no-sync edgegauge runs list
+$ uv run --no-sync edgegauge compare BASELINE_RUN CANDIDATE_RUN
 ```
+
+It uses the same data as the web interface. [All commands](docs/usage.md)
+
+## Fail a CI job when a model gets slower
+
+`gate` measures two model files alternately on the same machine and ends with exit code 1 if the second one is slower than the limits allow. Nothing has to be stored between jobs.
+
+```console
+$ uvx --from "edgegauge[cpu] @ git+https://github.com/KageRyo/edgegauge@v0.1.0" edgegauge gate released.onnx candidate.onnx
+```
+
+With the 8-bit MobileNetV2 as the released model and the 32-bit one as the candidate, it prints:
+
+```text
+┏━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━┳━━━━━━━━━━━┳━━━━━━━━━┳━━━━━━━┳━━━━━━━━━━━━┓
+┃ Metric               ┃ Baseline ┃ Candidate ┃  Change ┃ Limit ┃ Result     ┃
+┡━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━╇━━━━━━━━━━━╇━━━━━━━━━╇━━━━━━━╇━━━━━━━━━━━━┩
+│ Inference p50 (ms)   │     1.20 │      2.14 │  +78.7% │   10% │ regression │
+│ Inference p95 (ms)   │     1.64 │      2.93 │  +78.3% │   20% │ regression │
+│ Inference p99 (ms)   │     2.42 │      3.65 │  +51.0% │       │            │
+│ End-to-end p50 (ms)  │     1.40 │      2.41 │  +72.8% │       │            │
+│ Throughput (items/s) │   794.58 │    446.86 │  -43.8% │   10% │ regression │
+│ Model load (ms)      │    24.22 │     90.80 │ +274.8% │       │            │
+│ Peak memory (MB)     │   103.37 │    126.52 │  +22.4% │       │            │
+└──────────────────────┴──────────┴───────────┴─────────┴───────┴────────────┘
+Regression: slower than the limits allow.
+```
+
+[Limits, exit codes and a GitHub Actions example](docs/usage.md#gate-a-model-in-ci)
 
 ## What it does
 
@@ -63,9 +96,25 @@ $ uv run --no-sync edgegauge gate data/models/mobilenetv2-12.onnx data/models/mo
 
 ![A run on a Jetson Nano: latency table, engine build, loading, first inference, resources, and the distribution of all samples](docs/images/run.png)
 
+## How it works
+
+```mermaid
+flowchart LR
+    web["Web interface<br/>and HTTP API"] --> service["Service<br/>checks, queue, verdict"]
+    cli["Command line"] --> service
+    service --> db[("SQLite<br/>models, runs, samples")]
+    service --> worker["Worker process<br/>new for every round"]
+    worker --> ort["ONNX Runtime<br/>CPU, CUDA"]
+    worker --> trt["TensorRT"]
+```
+
+The server and the command line share one service and one database. Only worker processes load a model, one benchmark at a time, so a model that crashes or takes too much memory ends its own run and nothing else. Each round measures loading, the first inference, warm-up, inference, and end to end including encoding and decoding. With TensorRT, the engine is built once before the first round and timed on its own.
+
+[Architecture and design decisions](docs/architecture.md), [how EdgeGauge measures](docs/methodology.md)
+
 ## Results
 
-MobileNetV2, one image per inference, median of 5 rounds with 500 inferences each. Both machines ran the same files with the same input data.
+MobileNetV2, one image per inference. The numbers are the median time of an inference (p50), without building or loading. Both machines ran the same files with the same input data, 5 rounds of 500 inferences.
 
 **Desktop PC:** Intel Core i7-12700KF, NVIDIA RTX 3090, ONNX Runtime 1.32, TensorRT 11.5
 
@@ -78,23 +127,45 @@ MobileNetV2, one image per inference, median of 5 rounds with 500 inferences eac
 
 **Jetson Nano 2 GB:** 4 Cortex-A57 cores, Maxwell GPU, JetPack 4.6.1, power mode MAXN, ONNX Runtime 1.28, TensorRT 8.2
 
-| Weights | CPU | CUDA ¹ | TensorRT |
+| Weights | CPU | TensorRT | CUDA, separate script ¹ |
 |---|---:|---:|---:|
-| 32-bit | 42.9 ms | 24.6 ms | 14.2 ms |
-| 16-bit | | 22.6 ms | 14.0 ms |
-| 8-bit, QOperator format | 20.9 ms | 40.7 ms, mostly on the CPU | refused |
-| 8-bit, QDQ format | 43.3 ms | 356 ms | no 8-bit support in this GPU |
+| 32-bit | 42.9 ms | 14.2 ms | 24.6 ms |
+| 16-bit | | 14.0 ms | 22.6 ms |
+| 8-bit, QOperator format | 20.9 ms | refused | 40.7 ms, 71 of 76 nodes on the CPU |
+| 8-bit, QDQ format | 43.3 ms | no 8-bit support in this GPU | 356 ms |
 
-¹ Measured [with a separate script](docs/jetson.md#cuda) and ONNX Runtime 1.10, because newer versions have no CUDA build for this board.
+¹ Not a backend of EdgeGauge on this board, because current versions of ONNX Runtime have no CUDA build for it. [`ort_cuda.py`](scripts/jetson/ort_cuda.py) repeats the same procedure with ONNX Runtime 1.10 (100 inferences per round for the QDQ model).
 
-- **TensorRT is the fastest choice on both machines, but it starts slowly.** Building the engine takes 28 s on the PC and 74 s on the Jetson. There, opening the engine and the first inference take another 18 s.
-- **An 8-bit model "on CUDA" can be slower than on the CPU.** In the QOperator format, 65 of its 68 nodes have no GPU version and stay on the CPU. EdgeGauge shows this before you measure:
+**Until the first answer**, a program also has to wait for these steps. The 32-bit model:
+
+| Machine | Backend | Build the engine, once | Load | First inference | Every further inference |
+|---|---|---:|---:|---:|---:|
+| Desktop PC | CPU | | 50 ms | 4.1 ms | 2.05 ms |
+| Desktop PC | CUDA | | 293 ms | 255 ms | 1.30 ms |
+| Desktop PC | TensorRT | 27.6 s | 135 ms | 2.1 ms | 0.62 ms |
+| Jetson Nano | CPU | | 95 ms | 56 ms | 42.9 ms |
+| Jetson Nano | TensorRT | 74.3 s | 10.6 s | 7.6 s | 14.2 ms |
+
+- **An 8-bit model "on CUDA" can be slower than on the CPU.** ONNX Runtime has no CUDA version of the operators in the QOperator format, so most of the model stays on the CPU. EdgeGauge shows this before you measure:
 
 ![Page of the 8-bit model: 65 of 68 nodes stay on the CPU when CUDA is selected](docs/images/model.png)
 
 - **Fast can be wrong.** TensorRT 8.2 accepted the 16-bit model on the Jetson and returned wrong results at full speed. EdgeGauge now works around that, and compares one result with the CPU before every measurement on a GPU.
 
-[All results](docs/results.md) have p95, p99, throughput, load times, memory, temperature and power, and cover batch sizes, several clients, a container with two CPUs, repeatability, and a check against plain calls to ONNX Runtime.
+[All results](docs/results.md) add p95, p99, throughput, memory, temperature and power, batch sizes, several clients, and repeatability. The [raw data](results) has every sample.
+
+## Compared with other tools
+
+These tools each cover a part of this:
+
+| Tool | Good at | What is left to you |
+|---|---|---|
+| [`onnxruntime_perf_test`](https://github.com/microsoft/onnxruntime/tree/main/onnxruntime/test/perftest) | Timing one model in ONNX Runtime | Keeping results, comparing them, deciding whether a change is real |
+| [MLPerf Inference](https://github.com/mlcommons/inference) | Official, audited results with fixed tasks and scenarios | Quick checks of your own model during development |
+| [Triton Perf Analyzer](https://docs.nvidia.com/deeplearning/triton-inference-server/user-guide/docs/perf_analyzer/docs/cli.html) | Load tests of a model server | Models that run inside an application, without a server |
+| [Bencher](https://github.com/bencherdev/bencher) | Tracking any benchmark over time | Everything specific to models: inputs, devices, warm-up |
+
+EdgeGauge leaves inference to ONNX Runtime and TensorRT and adds a model registry, repeatable runs, stored samples and a verdict you can question.
 
 ## Documentation
 
