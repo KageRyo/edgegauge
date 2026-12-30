@@ -2,6 +2,8 @@
 
 import copy
 import io
+import os
+import threading
 import time
 from pathlib import Path
 
@@ -315,6 +317,54 @@ def test_interrupting_leaves_no_running_run(service, register, fast_config):
     with pytest.raises(KeyboardInterrupt):
         service.execute(on_progress=interrupt)
     assert service.store.get_run(run.id).error_code == "interrupted"
+
+
+def test_errors_do_not_reveal_where_files_are(service, register, fast_config, settings):
+    model = register(b.linear())
+    service.model_path(model.sha256).write_bytes(b"damaged")
+    run = service.submit("model", fast_config())
+    service.execute()
+    message = service.store.get_run(run.id).error_message
+    assert "the model file" in message
+    assert str(settings.data_dir) not in message
+
+
+def test_a_new_start_removes_leftovers_of_a_killed_process(service, settings, monkeypatch):
+    engine = settings.engines_dir / "dead.engine"
+    old, new = (settings.models_dir / f"{name}.upload" for name in ("old", "new"))
+    for path in (engine, old, new):
+        path.write_bytes(b"x")
+    os.utime(old, (0, 0))
+    monkeypatch.setattr("edgegauge.environment.capture", lambda **_: {"backends": []})
+    service.refresh_environment()
+    assert [p.exists() for p in (engine, old, new)] == [False, False, True]
+
+
+def test_deleting_and_registering_the_same_file_at_once(service, register, monkeypatch):
+    model = register(b.linear())
+    again = model.model_copy(update={"id": "again", "version": "2"})
+    monkeypatch.setattr(service, "_check_upload", lambda *_: again)
+    delete, threads = service.store.delete_model, []
+
+    def delete_while_someone_registers(ident):
+        unused = delete(ident)
+        threads.append(
+            threading.Thread(target=register, args=(b.linear(),), kwargs={"version": "2"})
+        )
+        threads[0].start()
+        threads[0].join(timeout=0.5)
+        return unused
+
+    monkeypatch.setattr(service.store, "delete_model", delete_while_someone_registers)
+    service.delete_model(model.id)
+    threads[0].join()
+    assert service.store.get_model("model:2")
+    assert service.model_path(model.sha256).exists()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Windows has no such permission bits")
+def test_other_accounts_cannot_read_the_data(service, settings):
+    assert settings.data_dir.stat().st_mode & 0o077 == 0
 
 
 def test_deleting_a_model_removes_its_file_and_runs(service, register, fast_config, settings):

@@ -45,6 +45,7 @@ log = logging.getLogger("edgegauge")
 COPY_CHUNK = 1024 * 1024
 BUSY_HOST_PCT = 25.0
 DETECTION_RETRY_SECONDS = 60.0
+ABANDONED_AFTER_SECONDS = 3600.0
 
 OnProgress = Callable[[RunRecord, dict[str, Any]], None]
 
@@ -61,6 +62,8 @@ class Service:
         self.settings = settings
         self.store = Store(settings.database)
         self._lock = FileLock(settings.lock_file)
+        # Held for moments only, to keep a model's file and its database entry together.
+        self._files = FileLock(settings.data_dir / "models.lock")
         self._environment: dict[str, Any] | None = None
 
     # Environment
@@ -73,6 +76,7 @@ class Service:
         if self._environment is None:
             with self.exclusive(timeout):
                 if self._environment is None:
+                    self._tidy()
                     self._environment = environment.capture(
                         timeout=self.settings.check_timeout_seconds,
                         memory_mb=self.settings.max_memory_mb,
@@ -145,8 +149,9 @@ class Service:
                 if existing := self._known_version(name, version, sha256, dims, input_ranges):
                     return existing, False
                 record = self._check_upload(path, name, version, sha256, size, dims, input_ranges)
-                path.replace(self.model_path(sha256))
-                self.store.add_model(record)
+                with self._files:
+                    path.replace(self.model_path(sha256))
+                    self.store.add_model(record)
                 return record, True
         finally:
             path.unlink(missing_ok=True)
@@ -256,11 +261,12 @@ class Service:
     ) -> None:
         shapes = data.resolve_shapes(specs, dims, batch_size)
         data.check_ranges(specs, ranges)
-        needed = data.batch_bytes(specs, shapes) / MIB
-        if needed > self.settings.max_input_mb:
+        needed = data.batch_bytes(specs, shapes)
+        if needed > self.settings.max_input_mb * MIB:
             raise EdgeGaugeError(
                 "input_too_large",
-                f"One batch needs {needed:.0f} MB of input. "
+                # Shapes in a file can be too large for a float.
+                f"One batch needs {min(needed, 2**60) / MIB:.0f} MB of input. "
                 f"The limit is {self.settings.max_input_mb} MB.",
                 status=422,
             )
@@ -270,8 +276,19 @@ class Service:
 
     def delete_model(self, ref: str) -> None:
         model = self.store.get_model(ref)
-        if self.store.delete_model(model.id):
-            self.model_path(model.sha256).unlink(missing_ok=True)
+        with self._files:
+            if self.store.delete_model(model.id):
+                self.model_path(model.sha256).unlink(missing_ok=True)
+
+    def _tidy(self) -> None:
+        """Remove what a killed process left behind. Only call this while holding the machine."""
+        for engine in self.settings.engines_dir.glob("*.engine"):
+            engine.unlink(missing_ok=True)
+        # An upload that is still being received does not need the machine yet, so go by age.
+        for upload in self.settings.models_dir.glob("*.upload"):
+            with contextlib.suppress(OSError):
+                if time.time() - upload.stat().st_mtime > ABANDONED_AFTER_SECONDS:
+                    upload.unlink()
 
     # Runs
 
