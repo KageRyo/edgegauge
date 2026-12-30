@@ -129,7 +129,7 @@ def test_first_visit_to_comparison(page, files):
         expect(page.get_by_role("heading", name=f"net:{version}")).to_be_visible()
         measure(page)
         expect(page.get_by_text("Completed")).to_be_visible(timeout=30_000)
-        expect(page.get_by_role("heading", name="How latency is spread")).to_be_visible()
+        expect(page.get_by_role("heading", name="Latency distribution")).to_be_visible()
 
     with page.expect_download() as download:
         page.get_by_role("link", name="Full JSON").click()
@@ -141,18 +141,26 @@ def test_first_visit_to_comparison(page, files):
     expect(boxes).to_have_count(2)
     for i in range(2):
         boxes.nth(i).check()
-    expect(page.get_by_role("status")).to_contain_text("Baseline: net:2 on CPU")
+    expect(page.get_by_role("status")).to_contain_text("2 of 4 selected. Baseline: net:2 on CPU")
     page.get_by_role("button", name="Compare 2 runs").click()
     expect(page.get_by_role("heading", name="Compare 2 runs")).to_be_visible()
-    # The answer comes first: one needle on the gauge, with its meaning in words.
-    expect(page.locator(".gauge-needle")).to_have_count(1)
-    expect(page.locator(".gauge-result")).to_contain_text(re.compile("fast|long|time"))
     expect(page.get_by_role("link", name="net:1")).to_be_visible()
+    # Values, change, limit, result and rounds of a metric stand in one table.
+    metric = page.locator("table.compare tbody").first
+    expect(metric).to_contain_text("Inference p50")
+    expect(metric.locator("tr")).to_have_count(2)
+    expect(metric.locator("tr").nth(1)).to_contain_text(re.compile(r"\d ms"))
+    expect(metric.get_by_role("img").nth(1)).to_have_attribute(
+        "aria-label", re.compile("Rounds: .+, ")
+    )
 
-    # Changing a limit asks the server again.
+    # Changing a limit asks the server again, and the result changes with it.
     with page.expect_response(re.compile("p50_pct=250")):
         page.get_by_label("p50 may rise by %").fill("250")
-    expect(page.get_by_role("cell", name="+250%")).to_be_visible()
+    expect(metric).to_contain_text("Within the limit")
+
+    page.get_by_role("button", name="Set as baseline").first.click()
+    expect(page.locator("table").first.locator("tbody tr").first).to_contain_text("net:1")
 
     page.set_viewport_size({"width": 360, "height": 700})
     links = [page.url, page.get_by_role("link", name="net:1").get_attribute("href"), "#/runs"]
@@ -198,9 +206,9 @@ def test_runs_of_a_jetson_and_of_older_versions_are_readable(page, files, folder
 
     rewrite(as_on_a_jetson)
     figures = page.locator(".figures")
-    expect(figures).to_contain_text("Engine build74.0 s")
-    expect(figures).to_contain_text("Whole device, at 922 MHz")
-    expect(figures).to_contain_text("Temperature55 °C")
+    expect(figures.get_by_role("row", name="Engine build")).to_contain_text("74.0s")
+    expect(figures).to_contain_text("whole device, at 922 MHz")
+    expect(figures.get_by_role("row", name="Temperature")).to_contain_text("55.0°C")
     for missing in ("GPU memory", "GPU power"):
         expect(figures.get_by_text(missing)).to_have_count(0)
     expect(page.get_by_text("MAXN")).to_be_visible()
@@ -218,7 +226,7 @@ def test_runs_of_a_jetson_and_of_older_versions_are_readable(page, files, folder
             del summary["resources"]["gpu"][field]
 
     rewrite(as_from_an_older_version)
-    expect(figures).to_contain_text("Whole device, sampled")
+    expect(figures.get_by_role("row", name="GPU load")).to_be_visible()
     expect(figures.get_by_text("Temperature")).to_have_count(0)
 
 
@@ -238,6 +246,7 @@ def test_names_from_a_model_file_are_shown_as_text(page, files):
     model = b.linear((None, 4))
     model.producer_name = "<img src=x onerror=alert(1)>"
     add_model(page, files("odd.onnx", model), "1", name="odd")
+    page.get_by_text("ONNX, IR version").click()
     expect(page.get_by_text("<img src=x onerror=alert(1)>")).to_be_visible()
 
 
@@ -277,3 +286,95 @@ def test_the_focus_moves_to_a_new_page(page):
     page.get_by_role("link", name="This machine").press("Enter")
     expect(page.get_by_role("heading", name="This machine")).to_be_visible()
     expect(page.locator("main")).to_be_focused()
+
+
+def rows(page):
+    """The model names in the table of runs, from top to bottom"""
+    cells = page.locator("table tbody tr td:nth-child(3)").all_inner_texts()
+    return [c.strip() for c in cells]
+
+
+def test_sorting_and_picking_runs(page, files):
+    for version, size in (("1", 5), ("2", 60)):
+        model = b.slow(repeats=size, size=300)
+        add_model(page, files("sort.onnx", model), version, name="sort")
+        measure(page, "20")
+        expect(page.get_by_text("Completed")).to_be_visible(timeout=30_000)
+    page.goto("/#/runs")
+    # One run from each of two filters: the first stays picked when the filter changes.
+    models = page.get_by_role("combobox", name="Model")
+    for version in ("1", "2"):
+        models.select_option(label=f"sort:{version}")
+        page.get_by_role("checkbox", name=f"Compare sort:{version}").check()
+        expect(page.locator("table tbody tr")).to_have_count(1)
+    expect(page.get_by_role("status")).to_contain_text("2 of 4 selected. Baseline: sort:1")
+    expect(page.get_by_role("button", name="Compare 2 runs")).to_be_enabled()
+    page.get_by_role("button", name="Clear").click()
+    models.select_option(label="All")
+    p50 = page.get_by_role("columnheader", name="p50, ms")
+    p50.get_by_role("button").click()
+    expect(p50).to_have_attribute("aria-sort", "ascending")
+    order = [name for name in rows(page) if name.startswith("sort")]
+    assert order == ["sort:1", "sort:2"]
+    p50.get_by_role("button").press("Enter")
+    expect(p50).to_have_attribute("aria-sort", "descending")
+    assert [name for name in rows(page) if name.startswith("sort")] == ["sort:2", "sort:1"]
+
+
+def test_long_histories_say_what_is_shown(page, files):
+    """Only the newest runs are loaded. A model with an older one must not look unmeasured."""
+    add_model(page, files("old.onnx", b.linear()), "1", name="old")
+    expect(page.get_by_role("heading", name="old:1")).to_be_visible()
+    measure(page, "20")
+    expect(page.get_by_text("Completed")).to_be_visible(timeout=30_000)
+    # 2 rounds of 20, once for inference and once for end to end
+    failed = page.get_by_role("row", name="Failed")
+    expect(failed).to_contain_text("Of 80: 40 inference, 40 end to end")
+    add_model(page, files("new.onnx", b.linear(scale=5.0)), "1", name="unmeasured")
+    expect(page.get_by_role("heading", name="unmeasured:1")).to_be_visible()
+
+    def newest(route):
+        """Answer as if many newer runs of other models had pushed these ones out."""
+        content = route.fetch().json()
+        items = [r for r in content["items"] if r["model_name"] != "old"][:1]
+        route.fulfill(json={**content, "items": items, "total": 350})
+
+    page.route(re.compile(r"/runs\?limit=(100|200&)$"), newest)
+    page.goto("/#/models")
+    expect(page.get_by_role("row", name="Benchmark old:1")).to_contain_text("ms on CPU")
+    expect(page.get_by_role("row", name="Benchmark unmeasured:1")).to_contain_text("Never")
+    page.goto("/#/runs")
+    expect(page.get_by_text(re.compile(r"Showing the newest \d of 350 runs"))).to_be_visible()
+    expect(page.get_by_text("Filter by model or status to find older ones.")).to_be_visible()
+    page.get_by_role("combobox", name="Model").select_option(label="old:1")
+    expect(page.locator("table tbody tr")).to_have_count(1)
+    expect(page.get_by_text("1 run.")).to_be_visible()
+
+
+def test_missing_things_say_what_to_do(page):
+    page.goto("/#/runs/unknown")
+    expect(page.get_by_role("alert")).to_contain_text("unknown")
+    expect(page.get_by_role("link", name="All runs")).to_be_visible()
+    page.goto("/#/models/unknown")
+    expect(page.get_by_role("link", name="All models")).to_be_visible()
+    page.goto("/#/compare")
+    page.get_by_role("link", name="Go to the runs").click()
+    expect(page.get_by_role("heading", name="Runs")).to_be_visible()
+
+
+def test_a_server_that_does_not_answer_can_be_asked_again(page):
+    page.route("**/api/v1/models", lambda route: route.abort())
+    page.goto("/#/models")
+    expect(page.get_by_role("alert")).to_contain_text("does not answer")
+    page.unroute("**/api/v1/models")
+    page.get_by_role("button", name="Try again").click()
+    expect(page.get_by_role("alert")).to_have_count(0)
+
+
+def test_no_gpu_is_explained_where_it_matters(page):
+    page.goto("/#/machine")
+    cuda = page.get_by_role("row", name="ONNX Runtime CUDA")
+    expect(cuda).to_contain_text("Not available")
+    cuda.get_by_text("Reason").click()
+    expect(cuda.locator("details p")).to_be_visible()
+    expect(page.get_by_text("Benchmarks run on the CPU.")).to_be_visible()

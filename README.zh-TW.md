@@ -8,7 +8,7 @@ EdgeGauge 在你自己的硬體上量測 ONNX 模型，把每次結果存下來�
 
 [English](README.md)
 
-![32 位元與 8 位元模型的比較頁：量尺上的指針、判定，以及各項指標](docs/images/compare.png)
+![32 位元與 8 位元模型的比較頁：判定，以及各項指標的數值、變化、允許範圍和每一輪結果](docs/images/compare.png)
 
 ## 快速開始
 
@@ -190,4 +190,4 @@ EdgeGauge 把推論交給 ONNX Runtime 和 TensorRT，自己負責登錄模型�
 
 ## 授權
 
-[MIT](LICENSE)。內附檔案沿用各自的授權：[Preact 與 htm](src/edgegauge/web/vendor/htm-preact.LICENSE)、[B612 字型](src/edgegauge/web/vendor/b612.LICENSE)。
+[MIT](LICENSE)。內附的 [Preact 與 htm](src/edgegauge/web/vendor/htm-preact.LICENSE) 沿用各自的授權。

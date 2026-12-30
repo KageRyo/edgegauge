@@ -44,7 +44,7 @@ function App() {
     document.title = name ? `${name} | EdgeGauge` : "EdgeGauge";
   }, [current.section]);
   return html`
-    <header class="top">
+    <header class="top"><div>
       <a class="brand" href="#/models">EdgeGauge</a>
       <nav aria-label="Main">
         ${NAVIGATION.map(
@@ -52,7 +52,7 @@ function App() {
             html`<a href=${`#/${key}`} aria-current=${current.section === key ? "page" : undefined}>${label}</a>`,
         )}
       </nav>
-    </header>
+    </div></header>
     <main tabindex="-1">${page(current)}</main>
   `;
 }
