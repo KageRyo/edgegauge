@@ -19,6 +19,7 @@ import numpy as np
 import onnx
 from onnxruntime.quantization import CalibrationDataReader, QuantFormat, QuantType, quantize_static
 from onnxruntime.transformers.float16 import convert_float_to_float16
+from onnxruntime.transformers.onnx_model import OnnxModel
 
 
 class RandomImages(CalibrationDataReader):
@@ -36,7 +37,9 @@ def main() -> None:
 
     fp16 = folder / "mobilenetv2-12-fp16.onnx"
     # Inputs and outputs stay 32-bit, so that every version is measured with the same data.
-    onnx.save(convert_float_to_float16(source, keep_io_types=True), fp16)
+    converted = OnnxModel(convert_float_to_float16(source, keep_io_types=True))
+    converted.topological_sort()  # The converter appends nodes that belong at the start.
+    onnx.save(converted.model, fp16)
 
     int8 = folder / "mobilenetv2-12-int8-qdq.onnx"
     with tempfile.TemporaryDirectory() as temporary:
@@ -51,11 +54,13 @@ def main() -> None:
             per_channel=True,
             activation_type=QuantType.QInt8,
             weight_type=QuantType.QInt8,
-            # What TensorRT expects: zero points of 0, and biases left alone.
+            # What TensorRT expects: zero points of 0, biases left alone, and weights stored as
+            # 32-bit values in front of a pair of nodes.
             extra_options={
                 "ActivationSymmetric": True,
                 "WeightSymmetric": True,
                 "QuantizeBias": False,
+                "AddQDQPairToWeight": True,
             },
         )
     for path in (fp16, int8):
