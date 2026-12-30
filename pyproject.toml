@@ -40,6 +40,13 @@ dependencies = [
 # ONNX Runtime ships as two packages that install the same module, so pick exactly one.
 cpu = ["onnxruntime>=1.24"]
 gpu = ["onnxruntime-gpu[cuda,cudnn]>=1.24", "nvidia-ml-py>=12.560"]
+# Next to "gpu", on a PC. About 4 GB, under NVIDIA's own license. For a Jetson see scripts/jetson.
+tensorrt = [
+    "tensorrt>=11.5; sys_platform == 'linux' and platform_machine == 'x86_64'",
+    "tensorrt-cu13>=11.5; sys_platform == 'linux' and platform_machine == 'x86_64'",
+    "tensorrt-cu13-bindings>=11.5; sys_platform == 'linux' and platform_machine == 'x86_64'",
+    "tensorrt-cu13-libs>=11.5; sys_platform == 'linux' and platform_machine == 'x86_64'",
+]
 
 [project.scripts]
 edgegauge = "edgegauge.cli:app"
@@ -55,6 +62,17 @@ dev = [
     "types-psutil>=7.2.2.20261223",
 ]
 browser = ["playwright>=1.49"]
+
+[[tool.uv.index]]
+name = "nvidia"
+url = "https://pypi.nvidia.com"
+explicit = true
+
+[tool.uv.sources]
+tensorrt = { index = "nvidia" }
+tensorrt-cu13 = { index = "nvidia" }
+tensorrt-cu13-bindings = { index = "nvidia" }
+tensorrt-cu13-libs = { index = "nvidia" }
 
 [tool.uv]
 # The build tool is not in uv.lock.
