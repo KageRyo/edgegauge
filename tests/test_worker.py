@@ -86,13 +86,13 @@ class FakeBackend:
 
 @pytest.fixture
 def fake_round(monkeypatch):
-    def run(seconds, **config):
+    def run(seconds, emit=lambda event: None, **config):
         backend = FakeBackend(seconds)
         monkeypatch.setattr(worker, "get_backend", lambda _: backend)
         spec = {"name": "x", "dtype": "float32", "shape": ["batch", 4]}
         settings = RunConfig(rounds=1, **config).model_dump(mode="json")
         task = {"path": "unused", "inputs": [spec], "config": settings}
-        return backend, worker.run_round(task, lambda event: None)
+        return backend, worker.run_round(task, emit)
 
     return run
 
@@ -115,6 +115,15 @@ def test_clients_really_run_at_the_same_time(fake_round):
     assert 190e6 <= stage["wall_ns"] < 500e6
     ends = [s + d for s, d in zip(stage["start_ns"], stage["duration_ns"], strict=True)]
     assert (min(stage["start_ns"]), stage["wall_ns"]) == (0, max(ends))
+
+
+def test_progress_covers_both_stages(fake_round):
+    events = []
+    fake_round(0.02, events.append, warmup=0, iterations=40)  # 0.8 s per stage
+    done = [e["done"] for e in events if e["event"] == "progress"]
+    assert done == sorted(done)
+    assert any(0 < d < 40 for d in done) and any(40 < d < 80 for d in done)
+    assert {e["total"] for e in events if e["event"] == "progress"} == {80}
 
 
 def test_decoding_and_encoding_only_count_end_to_end(fake_round, monkeypatch):

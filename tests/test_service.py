@@ -220,14 +220,20 @@ def test_registering_a_known_file_does_not_wait(service, settings, register):
     assert time.monotonic() - began < 2
 
 
-def test_progress_never_goes_back(service, register, fast_config):
-    register(b.slow(repeats=30))
-    # Workers report twice a second, so a round has to take longer than that on a fast machine too.
-    run = service.submit("model", fast_config(iterations=200, intra_op_threads=1))
+def test_progress_never_goes_back(service, register, fast_config, monkeypatch):
+    register(b.linear())
+    run = service.submit("model", fast_config(rounds=2))
+    halves = [{"phase": "measuring"}, {"done": 10, "total": 40}, {"phase": "end_to_end"}]
+
+    def work(task, on_event, **options):
+        for event in (*halves, {"done": 30, "total": 40}, {"phase": "finishing"}):
+            on_event(event)
+        return run_worker(task, **options)
+
+    monkeypatch.setattr(module, "run_worker", work)
     seen = []
     service.execute([run.id], on_progress=lambda _, state: seen.append(state["percent"]))
-    assert seen == sorted(seen)
-    assert any(0 < p < 50 for p in seen)
+    assert seen == [0, 12.5, 12.5, 37.5, 37.5, 50, 62.5, 62.5, 87.5, 87.5]
 
 
 def test_failing_detection_is_not_repeated_at_once(service, monkeypatch):
