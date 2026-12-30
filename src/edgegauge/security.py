@@ -31,10 +31,20 @@ class _BodyTooLarge(Exception):
 
 
 class LocalGuard:
-    def __init__(self, app: ASGIApp, *, allowed_hosts: frozenset[str], max_body: int) -> None:
+    def __init__(
+        self,
+        app: ASGIApp,
+        *,
+        allowed_hosts: frozenset[str],
+        max_body: int,
+        upload_path: str,
+        max_upload: int,
+    ) -> None:
         self.app = app
         self.allowed_hosts = allowed_hosts
         self.max_body = max_body
+        self.upload_path = upload_path
+        self.max_upload = max_upload
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
@@ -61,12 +71,11 @@ class LocalGuard:
             )
             return
 
-        too_large = (
-            "request_too_large",
-            f"The request is larger than {self.max_body // 1024**2} MB.",
-        )
+        # JSON takes many times its size in memory, so only uploads may be large.
+        limit = self.max_upload if scope["path"] == self.upload_path else self.max_body
+        too_large = ("request_too_large", f"The request is larger than {limit // 1024**2} MB.")
         length = headers.get("content-length", "")
-        if length.isdigit() and int(length) > self.max_body:
+        if length.isdigit() and int(length) > limit:
             await _refuse(send, 413, *too_large)
             return
 
@@ -77,12 +86,12 @@ class LocalGuard:
             nonlocal received
             message = await receive()
             received += len(message.get("body", b""))
-            if received > self.max_body:
+            if received > limit:
                 raise _BodyTooLarge
             return message
 
         async def guarded_send(message: Message) -> None:
-            if received > self.max_body:
+            if received > limit:
                 return  # The framework turned our exception into its own answer. Drop it.
             if message["type"] == "http.response.start":
                 message["headers"] = [*message["headers"], *HEADERS]
@@ -90,7 +99,7 @@ class LocalGuard:
 
         with contextlib.suppress(_BodyTooLarge):
             await self.app(scope, limited_receive, guarded_send)
-        if received > self.max_body:
+        if received > limit:
             await _refuse(send, 413, *too_large)
 
 
@@ -110,7 +119,10 @@ def _from_other_site(headers: dict[str, str]) -> bool:
 def _same_origin(headers: dict[str, str]) -> bool:
     """Browsers always send Origin with a POST from another site."""
     origin = headers.get("origin")
-    return origin is None or urlsplit(origin).netloc.lower() == headers.get("host", "").lower()
+    try:
+        return origin is None or urlsplit(origin).netloc.lower() == headers.get("host", "").lower()
+    except ValueError:
+        return False
 
 
 async def _refuse(send: Send, status: int, code: str, message: str) -> None:

@@ -83,8 +83,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.add_middleware(
         LocalGuard,
         allowed_hosts=settings.allowed_host_set,
+        max_body=MIB,
+        upload_path="/api/v1/models",
         # Room for the other form fields next to the model file.
-        max_body=(settings.max_model_mb + 1) * MIB,
+        max_upload=(settings.max_model_mb + 1) * MIB,
     )
     app.include_router(_routes(service, executor), prefix="/api/v1")
 
@@ -95,6 +97,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.exception_handler(RequestValidationError)
     def invalid_request(_: Request, error: RequestValidationError) -> JSONResponse:
         return JSONResponse({"error": _validation_error(error.errors()).to_dict()}, status_code=422)
+
+    @app.exception_handler(UnicodeEncodeError)
+    def broken_text(_: Request, error: UnicodeEncodeError) -> JSONResponse:
+        problem = EdgeGaugeError("invalid_request", "The request has text that is not Unicode.")
+        return JSONResponse({"error": problem.to_dict()}, status_code=422)
 
     @app.exception_handler(HTTPException)
     def http_error(_: Request, error: HTTPException) -> JSONResponse:
@@ -121,8 +128,9 @@ def _routes(service: Service, executor: Executor) -> APIRouter:
     router = APIRouter(responses={"4XX": {"model": ErrorResponse}})
     store = service.store
 
+    # Not in the thread pool, which uploads that wait for the machine can fill.
     @router.get("/health", tags=["system"])
-    def health() -> dict[str, str]:
+    async def health() -> dict[str, str]:
         if not executor.alive:
             raise EdgeGaugeError("queue_stopped", "Benchmarks are not processed.", status=503)
         return {"status": "ok", "version": __version__}
@@ -188,7 +196,7 @@ def _routes(service: Service, executor: Executor) -> APIRouter:
         model_id: str | None = None,
         status: RunStatus | None = None,
         limit: Annotated[int, Query(ge=1, le=500)] = 100,
-        offset: Annotated[int, Query(ge=0)] = 0,
+        offset: Annotated[int, Query(ge=0, le=2**31)] = 0,
     ) -> RunPage:
         items, total = store.list_runs(model_id=model_id, status=status, limit=limit, offset=offset)
         return RunPage(items=items, total=total)

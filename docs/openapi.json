@@ -309,6 +309,7 @@
             "required": false,
             "schema": {
               "type": "integer",
+              "maximum": 2147483648,
               "minimum": 0,
               "default": 0,
               "title": "Offset"

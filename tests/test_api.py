@@ -127,6 +127,22 @@ def test_numbers_that_json_cannot_store_do_not_break_the_run_list(client):
     assert client.get("/api/v1/runs").status_code == 200
 
 
+def test_odd_requests_get_an_answer_and_not_a_crash(client):
+    kind = {"content-type": "application/json"}
+    lone_surrogate = client.post("/api/v1/runs", content='{"model": "\\ud800"}', headers=kind)
+    assert error(lone_surrogate) == (422, "invalid_request")
+    assert error(client.get("/api/v1/runs?offset=99999999999999999999")) == (422, "invalid_request")
+    assert error(upload(client, b.linear([2**62] * 20))) == (422, "input_too_large")
+    broken = {"origin": "http://["}
+    assert error(client.post("/api/v1/runs/x/cancel", headers=broken)) == (403, "cross_origin")
+    # Only a model may be large. JSON takes many times its size in memory.
+    big = "[" + "[]," * 700_000 + "[]]"
+    assert error(client.post("/api/v1/runs", content=big, headers=kind)) == (
+        413,
+        "request_too_large",
+    )
+
+
 def test_other_websites_cannot_use_the_api(client):
     evil = {"origin": "http://evil.example"}
     assert error(client.post("/api/v1/runs/x/cancel", headers=evil)) == (403, "cross_origin")
