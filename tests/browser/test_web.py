@@ -4,6 +4,7 @@ import json
 import os
 import re
 import socket
+import sqlite3
 import subprocess
 import sys
 import time
@@ -19,8 +20,12 @@ pytestmark = pytest.mark.browser
 
 
 @pytest.fixture(scope="module")
-def server(tmp_path_factory):
-    folder = tmp_path_factory.mktemp("web")
+def folder(tmp_path_factory):
+    return tmp_path_factory.mktemp("web")
+
+
+@pytest.fixture(scope="module")
+def server(folder):
     with socket.socket() as free:
         free.bind(("127.0.0.1", 0))
         port = free.getsockname()[1]
@@ -144,6 +149,61 @@ def test_first_visit_to_comparison(page, files):
     with page.expect_response(re.compile("p50_pct=250")):
         page.get_by_label("p50 may rise by %").fill("250")
     expect(page.get_by_role("cell", name="+250%")).to_be_visible()
+
+
+def test_runs_of_a_jetson_and_of_older_versions_are_readable(page, files, folder):
+    add_model(page, files("board.onnx", b.linear()), "1", name="board")
+    expect(page.get_by_role("heading", name="board:1")).to_be_visible()
+    measure(page)
+    expect(page.get_by_text("Completed")).to_be_visible(timeout=30_000)
+    ident = page.url.rsplit("/", 1)[1]
+    expect(page.get_by_text("Engine build")).to_have_count(0)
+
+    def rewrite(change):
+        db = sqlite3.connect(folder / "data" / "edgegauge.db")
+        columns = ("config", "summary", "environment")
+        row = db.execute(f"SELECT {', '.join(columns)} FROM runs WHERE id = ?", (ident,)).fetchone()
+        values = [json.loads(text) for text in row]
+        change(*values)
+        db.execute(
+            "UPDATE runs SET config = ?, summary = ?, environment = ? WHERE id = ?",
+            (*map(json.dumps, values), ident),
+        )
+        db.commit()
+        db.close()
+        page.reload()
+
+    def as_on_a_jetson(config, summary, environment):
+        config["backend"] = "tensorrt"
+        summary["build"] = {"ms": 74_000, "engine_mb": 13.9, "peak_memory_mb": 1205}
+        summary["resources"]["cpu"]["temperature_max_c"] = 55.0
+        summary["resources"]["gpu"] = dict.fromkeys(
+            ("memory_before_mb", "memory_peak_mb", "power_mean_w", "utilization_max_pct")
+        ) | {"utilization_mean_pct": 95.7, "clock_mean_mhz": 921.6, "temperature_max_c": 53.5}
+        environment["power_mode"] = "MAXN"
+
+    rewrite(as_on_a_jetson)
+    figures = page.locator("dl.figures")
+    expect(figures).to_contain_text("Engine build74.0 s")
+    expect(figures).to_contain_text("Whole device, at 922 MHz")
+    expect(figures).to_contain_text("Temperature55 °C")
+    for missing in ("GPU memory", "GPU power"):
+        expect(figures.get_by_text(missing)).to_have_count(0)
+    expect(page.get_by_text("MAXN")).to_be_visible()
+    expect(page.get_by_text("Graph optimization")).to_have_count(0)
+
+    def as_from_an_older_version(config, summary, environment):
+        config["backend"] = "cuda"
+        del summary["build"], environment["power_mode"]
+        for backend in environment["backends"]:
+            backend.pop("version", None)
+        del summary["resources"]["cpu"]["temperature_max_c"]
+        for field in ("clock_mean_mhz", "temperature_max_c", "power_mean_w"):
+            del summary["resources"]["gpu"][field]
+
+    rewrite(as_from_an_older_version)
+    expect(figures).to_contain_text("Whole device, sampled")
+    expect(figures.get_by_text("Temperature")).to_have_count(0)
 
 
 def test_cancel_and_delete(page, files):
