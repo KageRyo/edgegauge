@@ -145,6 +145,7 @@ def main():
         "runtime": f"ONNX Runtime {ort.__version__}",
         "provider": args.provider,
         "model_sha256": sha256,
+        "input_digest": rounds[0]["input_digest"],
         "batch_size": args.batch_size,
         "warmup": args.warmup,
         "iterations": args.iterations,
