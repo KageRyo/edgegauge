@@ -53,8 +53,8 @@ class TensorRtBackend:
     device: Literal["cpu", "gpu"] = "gpu"
 
     def prepare(self) -> None:
+        # Nothing touches the GPU yet. Starting CUDA is part of loading, as in ONNX Runtime.
         _import()
-        _Cuda()
 
     def version(self) -> str:
         return f"TensorRT {_import().__version__}"
@@ -89,14 +89,23 @@ class TensorRtBackend:
         else:
             # Before version 10 the builder picks the precision, among those it is allowed to use.
             network = builder.create_network(1 << int(flags.EXPLICIT_BATCH))
-            if any(t.data_type == onnx.TensorProto.FLOAT16 for t in parsed.graph.initializer):
+            constants = [a.t for n in parsed.graph.node for a in n.attribute if a.HasField("t")]
+            kinds = {t.data_type for t in [*parsed.graph.initializer, *constants]}
+            if onnx.TensorProto.FLOAT16 in kinds:
                 config.set_flag(trt.BuilderFlag.FP16)
             if any(n.op_type == "QuantizeLinear" for n in parsed.graph.node):
                 config.set_flag(trt.BuilderFlag.INT8)
 
         parser = trt.OnnxParser(network, logger)
         if not parser.parse(parsed.SerializeToString()):
-            details = [parser.get_error(i).desc() for i in range(parser.num_errors)]
+            problems = [parser.get_error(i) for i in range(parser.num_errors)]
+            nodes = parsed.graph.node
+            details = [
+                f"Operator {nodes[p.node()].op_type}: {p.desc()}"
+                if 0 <= p.node() < len(nodes)
+                else p.desc()
+                for p in problems
+            ]
             raise ValueError(f"TensorRT cannot read this model. {logger.explain(details)}")
         engine = builder.build_serialized_network(network, config)
         if engine is None:
@@ -209,8 +218,13 @@ class _Context:
         results = []
         for tensor, address in self._buffers:
             if tensor.is_input:
+                if tensor.name not in feeds:
+                    raise ValueError(
+                        f"TensorRT renamed an input to '{tensor.name}'. This happens when an "
+                        "input is also an output of the model."
+                    )
                 # Versions before 10 have no 64-bit types and expect 32 bits instead.
-                array = np.ascontiguousarray(feeds[tensor.name], dtype=tensor.dtype)
+                array = np.asarray(feeds[tensor.name], dtype=tensor.dtype, order="C")
                 if array.shape != tensor.shape:
                     raise ValueError(
                         f"'{tensor.name}' has shape {array.shape}, the engine was built for "
@@ -319,7 +333,7 @@ def _logger(trt: Any) -> Any:
                 self.errors.append(message)
 
         def explain(self, details: list[str] | None = None) -> str:
-            text = " ".join(dict.fromkeys([*(details or []), *self.errors]))
+            text = " ".join(dict.fromkeys(details or self.errors))
             # After the reason, the parser prints the whole node and its own call stack.
             return text.split("ModelImporter.cpp")[0].strip()[:400]
 

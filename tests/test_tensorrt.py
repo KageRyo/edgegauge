@@ -86,6 +86,45 @@ def test_results_match_the_cpu_in_every_precision(tensorrt, options, precision, 
     assert any(precision in kind for kind in session.placement()["TensorRT"])
 
 
+def two_in_two_out():
+    """sum = a + s and scaled = a * s, for a matrix a and a single number s"""
+    nodes = [
+        helper.make_node("Mul", ["a", "s"], ["scaled"]),
+        helper.make_node("Add", ["a", "s"], ["sum"]),
+    ]
+    inputs = [b.value("s", b.FLOAT, []), b.value("a", b.FLOAT, [2, 3])]
+    outputs = [b.value("sum", b.FLOAT, [2, 3]), b.value("scaled", b.FLOAT, [2, 3])]
+    return b.model(nodes, inputs, outputs).SerializeToString()
+
+
+def test_several_tensors_and_an_error_in_between(tensorrt):
+    session = tensorrt.load(tensorrt.build(two_in_two_out(), {"s": (), "a": (2, 3)}))
+    a = np.arange(6, dtype=np.float32).reshape(2, 3)
+    feeds = {"a": a, "s": np.asarray(3, dtype=np.float32)}
+    for _ in range(2):
+        total, scaled = session.run(feeds)
+        assert session._idle.qsize() == 1
+        np.testing.assert_allclose(total, a + 3)
+        np.testing.assert_allclose(scaled, a * 3)
+        # The only context has to be free again after a failed call.
+        with pytest.raises(ValueError, match="was built for"):
+            session.run({**feeds, "a": a[:1]})
+        assert session._idle.qsize() == 1
+
+
+def test_a_refusal_of_the_engine_is_an_error(tensorrt):
+    session = tensorrt.load(tensorrt.build(b.linear().SerializeToString(), {"x": (1, 4)}))
+
+    class Refuses:
+        execute_async_v2 = execute_async_v3 = staticmethod(lambda *_: False)
+
+    context = session._idle.get()
+    context._context = Refuses()
+    session._idle.put(context)
+    with pytest.raises(RuntimeError, match="could not run"):
+        session.run({"x": np.zeros((1, 4), dtype=np.float32)})
+
+
 def test_clients_do_not_mix_up_their_data(tensorrt):
     session = tensorrt.load(
         tensorrt.build(b.linear().SerializeToString(), {"x": (1, 4)}), clients=4
@@ -106,7 +145,7 @@ def test_a_model_without_a_gpu_version_fails_openly(on_gpu, register, fast_confi
     assert model.check_for("cpu").ok
     check = model.check_for("tensorrt")
     assert not check.ok
-    assert "TensorRT cannot" in check.message
+    assert "Operator Det" in check.message
     with pytest.raises(EdgeGaugeError, match="failed its test on tensorrt"):
         on_gpu.submit(model.id, fast_config(backend="tensorrt"))
 
