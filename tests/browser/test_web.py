@@ -191,6 +191,8 @@ def test_runs_of_a_jetson_and_of_older_versions_are_readable(page, files, folder
         expect(figures.get_by_text(missing)).to_have_count(0)
     expect(page.get_by_text("MAXN")).to_be_visible()
     expect(page.get_by_text("Graph optimization")).to_have_count(0)
+    # TensorRT would refuse both settings of ONNX Runtime.
+    expect(page.get_by_text("--backend tensorrt")).not_to_contain_text("--threads")
 
     def as_from_an_older_version(config, summary, environment):
         config["backend"] = "cuda"

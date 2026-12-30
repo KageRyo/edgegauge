@@ -64,9 +64,10 @@ export function command(run) {
     `--iterations ${c.iterations}`,
     `--rounds ${c.rounds}`,
     `--seed ${c.seed}`,
-    `--threads ${c.intra_op_threads}`,
-    `--optimization ${c.graph_optimization}`,
   ];
+  // TensorRT has neither of these settings.
+  if (c.backend !== "tensorrt")
+    parts.push(`--threads ${c.intra_op_threads}`, `--optimization ${c.graph_optimization}`);
   const names = [...Object.keys(c.dims), ...Object.keys(c.input_ranges)];
   if (!names.every((name) => /^[\w.:/-]+$/.test(name))) return null;
   for (const [name, size] of Object.entries(c.dims)) parts.push(`--dim ${name}=${size}`);
