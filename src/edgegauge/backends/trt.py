@@ -10,6 +10,7 @@ file: 16-bit weights run in FP16, QuantizeLinear/DequantizeLinear pairs run in I
 from __future__ import annotations
 
 import ctypes
+import io
 import json
 import queue
 import sys
@@ -121,9 +122,10 @@ class TensorRtBackend:
         clients: int = 1,
     ) -> TensorRtSession:
         """Open an engine made by `build`. Threads and graph optimization are ORT settings."""
-        content = model if isinstance(model, bytes) else model.read_bytes()
-        end = 4 + int.from_bytes(content[:4], "little")
-        return TensorRtSession(content[end:], json.loads(content[4:end]), clients)
+        # Reading in parts keeps a second copy of the engine out of memory and out of the load time.
+        with io.BytesIO(model) if isinstance(model, bytes) else model.open("rb", 0) as file:
+            outputs = json.loads(file.read(int.from_bytes(file.read(4), "little")))
+            return TensorRtSession(file.read(), outputs, clients)
 
 
 class TensorRtSession:
@@ -140,7 +142,6 @@ class TensorRtSession:
         if self._engine is None:
             raise ValueError(f"TensorRT cannot open the engine. {self._logger.explain()}")
         tensors = list(_tensors(trt, self._engine))
-        order = {name: position for position, name in enumerate(outputs)}
         for tensor in tensors:
             if any(size < 0 for size in tensor.shape):
                 raise ValueError(
@@ -149,7 +150,7 @@ class TensorRtSession:
                 )
         self._idle: queue.SimpleQueue[_Context] = queue.SimpleQueue()
         for _ in range(clients):
-            self._idle.put(_Context(self._cuda, self._engine, tensors, order))
+            self._idle.put(_Context(self._cuda, self._engine, tensors, outputs))
 
     def run(self, feeds: Feeds) -> list[np.ndarray[Any, Any]]:
         context = self._idle.get()
@@ -205,10 +206,10 @@ class _Context:
     """Buffers on the GPU, a stream and an execution context for one caller at a time."""
 
     def __init__(
-        self, cuda: _Cuda, engine: Any, tensors: list[_Tensor], order: dict[str, int]
+        self, cuda: _Cuda, engine: Any, tensors: list[_Tensor], outputs: list[str]
     ) -> None:
         self._cuda = cuda
-        self._order = order
+        self._outputs = outputs
         self._context = engine.create_execution_context()
         if self._context is None:
             raise RuntimeError("TensorRT could not allocate memory for an execution context.")
@@ -249,7 +250,7 @@ class _Context:
                 self._cuda.copy_out(array, address, self._stream)
                 results[tensor.name] = array
         self._cuda.wait(self._stream)
-        return [results[name] for name in sorted(results, key=self._order.__getitem__)]
+        return [results[name] for name in self._outputs]
 
 
 class _Cuda:
@@ -317,7 +318,7 @@ class _Cuda:
 
 
 def _widen(model: Any) -> bool:
-    """Turn 16-bit constants into 32-bit ones and say whether there were any.
+    """Turn 16-bit numbers into 32-bit ones everywhere and say whether there were any.
 
     TensorRT 8 accepts 16-bit weights and then calculates wrong results with them. For MobileNetV2
     on a Jetson Nano the cosine similarity with the CPU was 0.25. Given the same weights in 32 bits,
@@ -325,21 +326,32 @@ def _widen(model: Any) -> bool:
     """
     from onnx import TensorProto, numpy_helper
 
-    nodes = model.graph.node
-    attributes = [a for n in nodes for a in n.attribute]
-    constants = [*model.graph.initializer, *(a.t for a in attributes if a.HasField("t"))]
-    narrow = [t for t in constants if t.data_type == TensorProto.FLOAT16]
-    for tensor in narrow:
-        wide = numpy_helper.to_array(tensor).astype(np.float32)
-        tensor.CopyFrom(numpy_helper.from_array(wide, tensor.name))
-    for node in nodes:
+    half, full, found = TensorProto.FLOAT16, TensorProto.FLOAT, False
+    for graph in _graphs(model.graph):
+        attributes = [a for node in graph.node for a in node.attribute]
+        constants = [*graph.initializer, *(a.t for a in attributes if a.HasField("t"))]
+        for tensor in (t for t in constants if t.data_type == half):
+            wide = numpy_helper.to_array(tensor).astype(np.float32)
+            tensor.CopyFrom(numpy_helper.from_array(wide, tensor.name))
+            found = True
+        # The type that Cast, EyeLike and the random operators produce
+        for attribute in (a for a in attributes if a.name in ("to", "dtype") and a.i == half):
+            attribute.i = full
+            found = True
+        for value in [*graph.input, *graph.output, *graph.value_info]:
+            if value.type.tensor_type.elem_type == half:
+                value.type.tensor_type.elem_type = full
+                found = True
+    return found
+
+
+def _graphs(graph: Any) -> Iterator[Any]:
+    """The graph and those inside it, for example the two branches of an If."""
+    yield graph
+    for node in graph.node:
         for attribute in node.attribute:
-            if (node.op_type, attribute.name, attribute.i) == ("Cast", "to", TensorProto.FLOAT16):
-                attribute.i = TensorProto.FLOAT
-    for value in [*model.graph.input, *model.graph.output]:
-        if value.type.tensor_type.elem_type == TensorProto.FLOAT16:
-            value.type.tensor_type.elem_type = TensorProto.FLOAT
-    return bool(narrow)
+            for inner in [*attribute.graphs, *([attribute.g] if attribute.HasField("g") else [])]:
+                yield from _graphs(inner)
 
 
 def _import() -> Any:

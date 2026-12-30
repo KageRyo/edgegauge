@@ -1,6 +1,8 @@
 """TensorRT on a real GPU. Skipped where TensorRT or a device is missing."""
 
+import json
 from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
 
 import builders as b
 import numpy as np
@@ -92,8 +94,15 @@ def test_results_match_the_cpu_in_every_precision(tensorrt, options, precision, 
 def test_old_versions_get_weights_in_32_bits():
     """Needs no TensorRT. Version 8 calculates wrong results with 16-bit weights."""
     half = numpy_helper.from_array(np.array([1.5], dtype=np.float16), "w")
+
+    def branch(name):
+        constant = helper.make_node("Constant", [], [name], value=half)
+        return helper.make_graph([constant], name, [], [b.value(name, TensorProto.FLOAT16, [1])])
+
+    yes = helper.make_tensor("yes", TensorProto.BOOL, [], [True])
     nodes = [
-        helper.make_node("Constant", [], ["c"], value=half),
+        helper.make_node("Constant", [], ["yes"], value=yes),
+        helper.make_node("If", ["yes"], ["c"], then_branch=branch("a"), else_branch=branch("b")),
         helper.make_node("Cast", ["x"], ["h"], to=TensorProto.FLOAT16),
         helper.make_node("Mul", ["h", "w"], ["m"]),
         helper.make_node("Add", ["m", "c"], ["y"]),
@@ -106,6 +115,28 @@ def test_old_versions_get_weights_in_32_bits():
     result = found.run({"x": np.array([2.0], dtype=np.float32)})[0]
     assert (result.dtype, result.tolist()) == (np.float32, [4.5])
     assert not _widen(model)
+
+
+def test_old_versions_calculate_16_bit_models_correctly(tensorrt, monkeypatch):
+    """Version 10 still knows the old way, so this can be tested without a Jetson."""
+    trt = pytest.importorskip("tensorrt")
+    flags = trt.NetworkDefinitionCreationFlag
+    if not hasattr(flags, "EXPLICIT_BATCH"):
+        pytest.skip("this version has only the new way")
+
+    class Old:
+        NetworkDefinitionCreationFlag = SimpleNamespace(EXPLICIT_BATCH=flags.EXPLICIT_BATCH)
+
+        def __getattr__(self, name):
+            return getattr(trt, name)
+
+    monkeypatch.setattr("edgegauge.backends.trt._import", Old)
+    model = convolution(TensorProto.FLOAT16)
+    x = np.random.default_rng(2).random((1, 3, 16, 16)).astype(np.float16)
+    expected = OrtBackend("cpu", "", "cpu", "CPUExecutionProvider").load(model).run({"x": x})[0]
+    found = tensorrt.load(tensorrt.build(model, {"x": x.shape})).run({"x": x})[0]
+    assert found.dtype == np.float32
+    assert np.abs(found - expected.astype(np.float32)).max() < 2e-2
 
 
 def two_in_two_out():
@@ -132,6 +163,17 @@ def test_several_tensors_and_an_error_in_between(tensorrt):
         with pytest.raises(ValueError, match="was built for"):
             session.run({**feeds, "a": a[:1]})
         assert session._idle.qsize() == 1
+
+
+def test_outputs_come_in_the_order_of_the_model(tensorrt):
+    """Version 8 lists them in another order. The engine file says which one is right."""
+    engine = tensorrt.build(two_in_two_out(), {"s": (), "a": (2, 3)})
+    size = int.from_bytes(engine[:4], "little")
+    assert json.loads(engine[4 : 4 + size]) == ["sum", "scaled"]
+    swapped = json.dumps(["scaled", "sum", "scaled"]).encode()
+    session = tensorrt.load(len(swapped).to_bytes(4, "little") + swapped + engine[4 + size :])
+    feeds = {"a": np.ones((2, 3), dtype=np.float32), "s": np.asarray(3, dtype=np.float32)}
+    assert [array[0, 0] for array in session.run(feeds)] == [3, 4, 3]
 
 
 def test_a_refusal_of_the_engine_is_an_error(tensorrt):
