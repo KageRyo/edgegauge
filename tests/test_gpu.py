@@ -3,6 +3,7 @@
 import builders as b
 import pytest
 
+from edgegauge import environment
 from edgegauge.gpu import NvmlMonitor, TegraMonitor, _first_cuda_device
 from edgegauge.schemas import RunStatus
 from edgegauge.supervisor import run_worker
@@ -66,6 +67,19 @@ def test_jetson_readings_come_from_its_drivers(tmp_path):
     assert monitor.read() == {"gpu_pct": 87.4, "gpu_mhz": 921.6, "gpu_temp_c": 54.5}
 
 
+def test_power_mode_of_a_jetson(monkeypatch):
+    files = {
+        "/var/lib/nvpmodel/status": "pmode:0001 fmode:fanNull",
+        "/etc/nvpmodel.conf": "< POWER_MODEL ID=0 NAME=MAXN >\n< POWER_MODEL ID=1 NAME=5W >",
+    }
+    monkeypatch.setattr(environment, "_read", files.get)
+    assert environment._power_mode() == "5W"
+    files["/etc/nvpmodel.conf"] = ""
+    assert environment._power_mode() == "mode 1"
+    files.clear()
+    assert environment._power_mode() is None
+
+
 @pytest.mark.gpu
 def test_cuda_run_uses_the_device(cuda_compiled_in, service, register, fast_config):
     status, _ = run_worker(PROBE, timeout=60, memory_mb=4096, gpu=True)
@@ -78,4 +92,7 @@ def test_cuda_run_uses_the_device(cuda_compiled_in, service, register, fast_conf
     service.execute()
     done = service.store.get_run(run.id)
     assert done.status is RunStatus.COMPLETED
-    assert done.summary["resources"]["gpu"]["memory_peak_mb"] > 0
+    gpu = done.summary["resources"]["gpu"]
+    assert gpu["memory_peak_mb"] > 0
+    assert 10 < gpu["temperature_max_c"] < 120
+    assert gpu["clock_mean_mhz"] > 100

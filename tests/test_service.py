@@ -300,6 +300,49 @@ def test_cancelling_a_build_stops_the_run(service, register, fast_config, settin
     assert list(settings.engines_dir.iterdir()) == []
 
 
+def test_a_gpu_run_that_stays_on_the_cpu_says_so(
+    service, register, fast_config, cpu_environment, monkeypatch
+):
+    model = register(b.linear())
+    environment = copy.deepcopy(cpu_environment)
+    next(b for b in environment["backends"] if b["id"] == "cuda")["available"] = True
+    service._environment = environment
+    placed = [
+        {"CUDA": {"Reshape": 1}, "CPU": {"QLinearConv": 3}},
+        {"CUDA": {"Conv": 3}, "CPU": {"Shape": 2}},
+    ]
+
+    def on_the_cpu(task, **options):
+        config = {**task["config"], "backend": "cpu"}
+        found = run_worker({**task, "config": config}, **{**options, "gpu": False})
+        return {**found[0], "operators": placed[0]}, found[1]
+
+    monkeypatch.setattr(module, "run_worker", on_the_cpu)
+    codes = []
+    for _ in range(2):
+        run = service.submit(model.id, fast_config(backend="cuda", iterations=100))
+        service.execute()
+        summary = service.store.get_run(run.id).summary
+        assert summary["operators"] == placed.pop(0)
+        codes.append("mostly_cpu" in [w["code"] for w in summary["warnings"]])
+    assert codes == [True, False]
+
+
+def test_a_new_power_mode_is_noticed_while_the_server_runs(
+    service, register, fast_config, monkeypatch
+):
+    register(b.linear())
+    runs = []
+    for mode in ("MAXN", "5W"):
+        monkeypatch.setattr("edgegauge.environment._power_mode", lambda mode=mode: mode)
+        runs.append(service.submit("model", fast_config()).id)
+        service.execute()
+    modes = [service.store.get_run(i).environment["power_mode"] for i in runs]
+    assert modes == ["MAXN", "5W"]
+    result = service.compare(runs[0], runs[1:], Thresholds())["candidates"][0]
+    assert result["verdict"] == "not_comparable"
+
+
 def test_settings_of_another_runtime_are_refused(service, register, fast_config, compiler):
     model = register_quietly(service, register)
     for setting in ({"intra_op_threads": 2}, {"graph_optimization": "basic"}):

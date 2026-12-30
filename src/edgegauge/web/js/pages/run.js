@@ -2,7 +2,7 @@ import { html, useState } from "../../vendor/htm-preact.js";
 import { request, useAction, useResource } from "../api.js";
 import { Histogram, ResourceLine, Ruler, RulerScale, rulerDomain, Sequence } from "../charts.js";
 import { BACKENDS, command, megabytes, ms, number, percent, plural, when } from "../format.js";
-import { go, Notice, Problem, Status } from "../parts.js";
+import { go, Notice, Placement, Problem, Status } from "../parts.js";
 
 const isActive = (run) => run.status === "queued" || run.status === "running";
 
@@ -184,6 +184,7 @@ function Results({ run }) {
           ${known(gpu.power_mean_w) && html`<${Figure} label="GPU power" value=${html`${number(gpu.power_mean_w)} <small>W</small>`} note="Whole device, average" />`}`}
         ${known(hottest) && html`<${Figure} label="Temperature" value=${html`${Math.round(hottest)} <small>°C</small>`} note="Highest while measuring" />`}
       </dl>
+      ${gpu && html`<${Placement} operators=${s.operators} />`}
     </section>
 
     ${chart &&

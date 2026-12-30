@@ -409,7 +409,7 @@ class _Execution:
         self.build: dict[str, float] | None = None
 
     def record_environment(self) -> None:
-        described = dict(self.service.environment())
+        described = environment.current(self.service.environment())
         require_backend(described, self.run.config.backend)
         described["cpu_busy_before_pct"] = psutil.cpu_percent(interval=0.5)
         described["effective_threads"] = None if self.compiles else self._threads()
@@ -494,6 +494,17 @@ class _Execution:
         ]
         summary = stats.summarize(self.rounds, items_per_inference=self.run.config.batch_size)
         summary["build"] = self.build
+        summary["operators"] = operators = self.rounds[0]["operators"]
+        nodes = {device: sum(kinds.values()) for device, kinds in operators.items()}
+        on_cpu, total = nodes.get("CPU", 0), sum(nodes.values())
+        if get_backend(self.run.config.backend).device == "gpu" and on_cpu * 2 > total:
+            summary["warnings"].append(
+                {
+                    "code": "mostly_cpu",
+                    "message": f"{on_cpu} of {total} nodes ran on the CPU, so this result says "
+                    "little about the GPU.",
+                }
+            )
         if self.busy_pct > BUSY_HOST_PCT:
             summary["warnings"].append(
                 {

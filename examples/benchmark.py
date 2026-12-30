@@ -58,22 +58,17 @@ def measure(folder: Path, models: Path, options: list[str]) -> None:
             run = json.loads(edgegauge("run", label, "--backend", backend, *options, "--json"))
             export = folder / f"{version}-{backend}.json"
             edgegauge("runs", "export", run["id"], "--output", str(export))
-            # What ran where belongs to the model, so an export does not have it.
-            content = json.loads(export.read_text(encoding="utf-8"))
-            content["operators"] = check["operators"] if check else {}
-            export.write_text(json.dumps(content), encoding="utf-8")
     text = json.dumps(skipped, indent=2)
     (folder / "skipped.json").write_text(text + "\n", encoding="utf-8")
 
 
 def report(folder: Path) -> str:
-    exports = [
-        json.loads(path.read_text(encoding="utf-8"))
+    runs = [
+        json.loads(path.read_text(encoding="utf-8"))["run"]
         for version in VERSIONS
         for backend in BACKENDS
         if (path := folder / f"{version}-{backend}.json").exists()
     ]
-    runs = [e["run"] for e in exports]
     first, config = runs[0]["environment"], runs[0]["config"]
     gpu, runtimes = first["gpu"], {}
     for run in runs:
@@ -129,11 +124,10 @@ def report(folder: Path) -> str:
         ]
         lines.append(f"| {' | '.join(cells)} |")
     lines += ["", "## What ran where", "", "| Model | Backend | |", "|---|---|---|"]
-    for export in exports:
-        run = export["run"]
+    for run in runs:
         places = "; ".join(
             f"**{device}**: " + ", ".join(f"{n} {kind}" for kind, n in kinds.items())
-            for device, kinds in export.get("operators", {}).items()
+            for device, kinds in run["summary"]["operators"].items()
         )
         lines.append(
             f"| {run['model_version']} | {BACKENDS[run['config']['backend']]} | {places} |"

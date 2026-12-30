@@ -61,20 +61,28 @@ def capture(*, timeout: float, memory_mb: int) -> dict[str, Any]:
         "machine": platform.machine(),
         "cpu": _cpu_name(),
         "physical_cores": psutil.cpu_count(logical=False),
-        "logical_cores": psutil.cpu_count(),
-        "cpu_limit": cpu_limit(),
         "memory_gb": round(psutil.virtual_memory().total / 1024**3),
         "memory_limit_mb": _memory_limit_mb(),
         "container": _in_container(),
-        "power_mode": _power_mode(),
-        "cpu_governor": _read("/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor"),
         "gpu": gpu,
         "gpu_name": gpu["name"] if gpu else None,
         "runtime": runtime,
         "backends": backends,
     }
-    described["fingerprint"] = fingerprint(described)
-    return described
+    return current(described)
+
+
+def current(described: dict[str, Any]) -> dict[str, Any]:
+    """The description with everything that can change while a server is running read again."""
+    updated = {
+        **described,
+        "logical_cores": psutil.cpu_count(),
+        "cpu_limit": cpu_limit(),
+        "power_mode": _power_mode(),
+        "cpu_governor": _read("/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor"),
+    }
+    updated["fingerprint"] = fingerprint(updated)
+    return updated
 
 
 def fingerprint(described: dict[str, Any]) -> str:

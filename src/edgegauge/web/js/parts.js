@@ -44,8 +44,13 @@ export function Status({ run }) {
   `;
 }
 
+const countNodes = (operators) =>
+  Object.fromEntries(
+    Object.entries(operators).map(([device, kinds]) => [device, Object.values(kinds).reduce((a, b) => a + b, 0)]),
+  );
+
 /** Bar that shows on which device the nodes of a model really run, and which operators they are. */
-export function Placement({ placement, operators = {} }) {
+export function Placement({ operators = {}, placement = countNodes(operators) }) {
   const total = Object.values(placement).reduce((a, b) => a + b, 0);
   if (!total) return null;
   const parts = ["TensorRT", "CUDA", "CPU"].filter((k) => placement[k]);
