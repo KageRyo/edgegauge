@@ -193,7 +193,8 @@ The board also runs another service, which was idle. The measurements ran with `
 
 - **TensorRT is 3 times as fast as the CPU** for the 32-bit model, and leaves the CPU nearly free (0.3 instead of 3.9 cores).
 - **The first answer takes much longer.** Building the engine needs 74 s and 1.2 GB of memory, opening it 11 s, and the first inference another 8 s. An application on this board should build the engine once, keep the file, and warm up before it takes requests.
-- **16 bits bring almost nothing**, 14.0 instead of 14.2 ms. TensorRT 8 chooses for each layer what was fastest while it built the engine, and kept 43 of the 68 layers in 32 bits. The engine is smaller, though: 8.3 instead of 13.8 MB.
+- **16 bits bring little, and not always the same.** This engine takes 14.0 instead of 14.2 ms. TensorRT 8 chooses for each layer what was fastest while it built the engine, so every build is a little different. Two more engines, measured in shorter runs, had a p50 of 13.2 and 14.3 ms, with 20 and 44 layers in 16 bits. The engine above has 25. In 32 bits three engines took between 14.2 and 14.3 ms. [Raw data](../results/jetson-nano-2gb/new-engines)
+- The 16-bit engine is smaller: 8.3 instead of 13.8 MB.
 - **8 bits halve the time on the CPU**, from 42.9 to 20.9 ms. The GPU of this board cannot calculate in 8 bits, and TensorRT says so: "Networks with QuantizeLayer/DequantizeLayer layers require hardware with Int8 support".
 - The outputs of TensorRT match those of the CPU: identical to six digits in 32 bits, 0.4% off in 16 bits. That was not always so, see [16-bit models](jetson.md#16-bit-models).
 - The p50 of the five TensorRT rounds lies between 14.18 and 14.29 ms. On the CPU the slowest 1% take twice as long as the median, probably because four threads share four cores with the rest of the system.
