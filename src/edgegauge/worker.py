@@ -26,7 +26,7 @@ import psutil
 
 from edgegauge import inputs as data
 from edgegauge.backends import BackendUnavailable, CompilingBackend, Session, get_backend
-from edgegauge.errors import EdgeGaugeError
+from edgegauge.errors import EdgeGaugeError, readable
 from edgegauge.schemas import RunConfig, TensorSpec
 
 MIB = 1024 * 1024
@@ -308,8 +308,7 @@ def _failure(code: str, error: Exception) -> EdgeGaugeError:
 
 
 def _describe(error: BaseException) -> str:
-    text = " ".join(str(error).split())
-    return text[:500] or type(error).__name__
+    return readable(str(error)) or type(error).__name__
 
 
 def _limit_memory(limit_mb: int | None) -> None:
@@ -345,6 +344,11 @@ def main() -> None:
             channel.write(json.dumps(event) + "\n")
             channel.flush()
 
+    def fail(code: str, message: str) -> None:
+        # Errors are stored and exported. Where the file lies is nobody else's business.
+        text = message.replace(task.get("path") or "\0", "the model file")
+        emit({"event": "error", "code": code, "message": readable(text)})
+
     emit({"event": "started", "pid": os.getpid()})
     task = json.loads(sys.stdin.readline())
     threading.Thread(target=_exit_with_parent, args=(sys.stdin,), daemon=True).start()
@@ -352,13 +356,13 @@ def main() -> None:
     try:
         emit({"event": "result", "result": TASKS[task["task"]](task, emit)})
     except EdgeGaugeError as error:
-        emit({"event": "error", **error.to_dict()})
+        fail(error.code, error.message)
     except BackendUnavailable as error:
-        emit({"event": "error", "code": "backend_unavailable", "message": str(error)})
+        fail("backend_unavailable", str(error))
     except MemoryError:
-        emit({"event": "error", "code": "memory_limit", "message": "The model ran out of memory."})
+        fail("memory_limit", "The model ran out of memory.")
     except Exception as error:
-        emit({"event": "error", "code": "worker_error", "message": _describe(error)})
+        fail("worker_error", _describe(error))
     channel.flush()
     # Skip interpreter shutdown: GPU libraries sometimes crash there after a good result.
     os._exit(0)

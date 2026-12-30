@@ -31,12 +31,8 @@ def batch_dims(inputs: list[TensorSpec]) -> set[str]:
 def free_dims(inputs: list[TensorSpec]) -> list[str]:
     """Dynamic dimensions other than the batch size, in order of appearance."""
     batch = batch_dims(inputs)
-    found: list[str] = []
-    for spec in inputs:
-        for dim in spec.shape or []:
-            if isinstance(dim, str) and dim not in batch and dim not in found:
-                found.append(dim)
-    return found
+    names = (d for spec in inputs for d in spec.shape or [] if isinstance(d, str))
+    return list(dict.fromkeys(d for d in names if d not in batch))
 
 
 def fixed_sizes(inputs: list[TensorSpec]) -> set[int] | None:

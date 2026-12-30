@@ -16,7 +16,7 @@ from typing import IO, Any
 
 import psutil
 
-from edgegauge.errors import EdgeGaugeError
+from edgegauge.errors import EdgeGaugeError, readable
 from edgegauge.gpu import GpuMonitor, open_monitor, read_temperature, thermal_zone
 
 MIB = 1024 * 1024
@@ -121,7 +121,7 @@ def _supervise(
             if event["event"] == "result":
                 return event["result"], watch.report(event["result"])
             if event["event"] == "error":
-                raise EdgeGaugeError(event["code"], event["message"], details=event.get("details"))
+                raise EdgeGaugeError(event["code"], event["message"])
             if event["event"] == "started":
                 watch.attach(event["pid"])
                 continue
@@ -149,10 +149,10 @@ def _supervise(
     code = process.wait(timeout=5)
     drain.join(timeout=1)
     reason = f"signal {-code}" if code < 0 else f"exit code {code}"
-    tail = " ".join("".join(log).split())[-400:]
+    tail = "".join(log).replace(payload.get("path") or "\0", "the model file")[-400:]
     raise EdgeGaugeError(
         "worker_crashed",
-        f"The worker process ended without a result ({reason}). {tail}".strip(),
+        readable(f"The worker process ended without a result ({reason}). {tail}"),
     )
 
 

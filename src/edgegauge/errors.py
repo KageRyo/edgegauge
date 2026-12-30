@@ -26,5 +26,14 @@ class EdgeGaugeError(Exception):
         return {"code": self.code, "message": self.message, "details": self.details}
 
 
+def readable(text: str, limit: int = 500) -> str:
+    """Text from a model file or a native library: one short line without control characters.
+
+    Such text ends up in terminals, logs and CI output, which act on escape sequences.
+    """
+    line = " ".join(text[: 10 * limit].split())[:limit]
+    return "".join(c if c.isprintable() else "\N{REPLACEMENT CHARACTER}" for c in line)
+
+
 def not_found(kind: str, ident: str) -> EdgeGaugeError:
     return EdgeGaugeError("not_found", f"No {kind} matches '{ident}'.", status=404)

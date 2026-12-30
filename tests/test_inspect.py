@@ -57,6 +57,17 @@ def test_inconsistent_graph_is_refused(inspect):
     assert refused(inspect, model) == "invalid_model"
 
 
+def test_names_and_shapes_that_only_cause_trouble_are_refused(inspect):
+    assert refused(inspect, b.linear([f"d{i}" for i in range(65)])) == "unsupported_type"
+    # Names are stored, listed on every page, and printed in terminals and CI logs.
+    assert refused(inspect, b.linear(("n" * 1_100_000, 4))) == "too_many_names"
+    for name in ("\x1b]52;c;ZXZpbA==\x07", "a\n::error::injected", "\u202egnp.exe"):
+        assert refused(inspect, b.linear((name, 4))) == "unprintable_name"
+    model = b.linear()
+    model.producer_name = "exporter\x1b[31m"
+    assert "\x1b" not in inspect(model)["producer"]
+
+
 def test_unsupported_inputs_are_refused(inspect):
     text = b.model(
         [helper.make_node("Identity", ["x"], ["y"])],

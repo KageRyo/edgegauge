@@ -6,6 +6,7 @@ that could make the runtime open other files or load code is refused.
 
 from __future__ import annotations
 
+import json
 from collections import Counter
 from collections.abc import Iterator
 from pathlib import Path
@@ -15,7 +16,7 @@ import onnx
 from google.protobuf.message import DecodeError, Message
 from onnx import ModelProto, NodeProto, TensorProto
 
-from edgegauge.errors import EdgeGaugeError
+from edgegauge.errors import EdgeGaugeError, readable
 from edgegauge.inputs import SUPPORTED_DTYPES
 
 # Operators that are part of ONNX itself or built into ONNX Runtime. Anything else would
@@ -23,6 +24,10 @@ from edgegauge.inputs import SUPPORTED_DTYPES
 ALLOWED_DOMAINS = frozenset({"", "ai.onnx", "ai.onnx.ml", "com.microsoft"})
 # EPContext points at a compiled binary for a vendor runtime, possibly by file path.
 FORBIDDEN_OPERATORS = frozenset({("com.microsoft", "EPContext")})
+# NumPy cannot go higher.
+MAX_RANK = 64
+# The description leaves the worker, is stored, and is part of every list of models.
+MAX_DESCRIPTION = 1_000_000
 
 
 def inspect_model(path: Path) -> dict[str, Any]:
@@ -45,15 +50,39 @@ def inspect_model(path: Path) -> dict[str, Any]:
         ) from error
 
     operators = Counter(n.op_type for n in model.graph.node)
-    return {
+    described = {
         "ir_version": model.ir_version,
         "opsets": {o.domain or "ai.onnx": o.version for o in model.opset_import},
-        "producer": f"{model.producer_name} {model.producer_version}".strip()[:120],
+        "producer": readable(f"{model.producer_name} {model.producer_version}", 120),
         "node_count": len(model.graph.node),
         "operators": dict(operators.most_common()),
         "inputs": inputs,
         "outputs": outputs,
     }
+    if len(json.dumps(described)) > MAX_DESCRIPTION:
+        raise EdgeGaugeError(
+            "too_many_names",
+            "The names of inputs, outputs, dimensions and operators in this file are too long.",
+            status=422,
+        )
+    # The runtime needs names exactly as they are, so they cannot be cleaned up like a message.
+    if not all(text.isprintable() for text in _strings(described)):
+        raise EdgeGaugeError(
+            "unprintable_name", "A name in this file has control characters.", status=422
+        )
+    return described
+
+
+def _strings(value: Any) -> Iterator[str]:
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        yield from value
+        for item in value.values():
+            yield from _strings(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from _strings(item)
 
 
 def _parse(path: Path) -> ModelProto:
@@ -95,6 +124,12 @@ def _tensor_spec(value: Any, *, is_input: bool = True) -> dict[str, Any]:
         raise EdgeGaugeError(
             "unsupported_type",
             f"Input '{value.name}' has type {name}, which EdgeGauge cannot generate data for.",
+            status=422,
+        )
+    if len(tensor.shape.dim) > MAX_RANK:
+        raise EdgeGaugeError(
+            "unsupported_type",
+            f"{role} '{value.name}' has more than {MAX_RANK} dimensions.",
             status=422,
         )
     if not tensor.HasField("shape"):
