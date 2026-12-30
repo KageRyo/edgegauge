@@ -4,16 +4,17 @@
 
 | Value | From | To |
 |---|---|---|
-| Model load | Before the session is created | Session is ready. Includes reading the file, graph optimization and starting the provider. Excludes importing Python packages |
+| Engine build | Before the model is given to the compiler | The engine is ready. TensorRT only, once per run |
+| Model load | Before the session is created | Session is ready. Includes reading the file, graph optimization and starting the provider. Excludes importing Python packages. With TensorRT it means opening the finished engine |
 | First inference | Before the first call | After it. Reported alone, because it allocates memory and compiles kernels |
-| Inference | Before the call into the runtime | Outputs are in host memory. With CUDA this includes copying inputs to the GPU and outputs back |
+| Inference | Before the call into the runtime | Outputs are in host memory. With CUDA and TensorRT this includes copying inputs to the GPU and outputs back |
 | End to end | Before the request is decoded | After the answer is encoded. Request and answer are `.npy` bytes in memory. No network |
 
-All four use `time.perf_counter_ns`.
+All of them use `time.perf_counter_ns`.
 
 ## What one run does
 
-Each round starts a new process and repeats these steps:
+With TensorRT, a run first compiles the model for this GPU and this input shape. Then each round starts a new process and repeats these steps:
 
 1. Create up to 8 different input batches from the seed.
 2. Load the model.
@@ -48,7 +49,7 @@ Two runs get a verdict only if they did the same work on the same machine:
 |---|---|
 | Batch size, clients, dynamic dimensions | They define the work |
 | Input data (SHA-256 of all batches, without names) | Some models depend on the values. A version that takes another input type gets a note instead |
-| Machine: CPU, cores, limits, memory, GPU, container | Numbers from two machines do not show a regression |
+| Machine: CPU, cores, limits, memory, GPU, container, power mode of a Jetson | Numbers from two machines do not show a regression |
 
 Otherwise the values are shown side by side without a verdict. If more than one thing changed, for example model and backend, the comparison says so.
 
@@ -75,6 +76,8 @@ The comparison covers speed and memory. A quantized model can be faster and wors
 - **Input values are random.** Models whose work depends on the content, such as detectors with a variable number of boxes, need realistic data.
 - **CPU load** is process time divided by wall time during the inference stage. A value above the physical core count means that hardware threads are used.
 - **GPU load and memory** come from NVML and cover the whole device, including other programs. The load is a sample every 0.1 s, so it is rough for short runs.
-- **Memory** is resident memory of the worker, which includes Python and the runtime. The value before loading is listed for that reason.
-- **The operating system stays noisy.** EdgeGauge does not pin threads, fix the CPU frequency or change priorities. It records the CPU governor where Linux shows it.
+- **Memory** is resident memory of the worker, which includes Python and the runtime. The value before loading is listed for that reason. A Jetson has one memory for CPU and GPU. What a model takes there through CUDA is only partly in this number.
+- **Temperature, clock and power** are read every 0.1 s where the hardware offers them: temperature, clock and power of a graphics card through NVML, CPU and GPU temperature and GPU clock on a Jetson, CPU temperature on Linux boards. A missing value means there is no sensor, never an estimate.
+- **TensorRT chooses kernels by timing them** while it builds, so two builds of the same model can differ. Before version 10 it may also keep single layers of a 16-bit model in 32 bits when they were faster. The model page lists the layers and their precision.
+- **The operating system stays noisy.** EdgeGauge does not pin threads, fix the CPU frequency or change priorities. It records the CPU governor and the power mode of a Jetson.
 - **Containers with a CPU limit**: ONNX Runtime would start one thread per physical core and then be throttled. EdgeGauge sets the thread count to the limit and records it.
