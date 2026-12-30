@@ -31,11 +31,13 @@ def tensorrt():
 
 
 @pytest.fixture
-def on_gpu(service, tensorrt):
+def on_gpu(service):
     """The service with TensorRT switched on."""
     status, _ = run_worker(
         {"task": "probe", "backend": "tensorrt"}, timeout=120, memory_mb=4096, gpu=True
     )
+    if not status["available"]:
+        pytest.skip(status["reason"])
     keep = [x for x in service._environment["backends"] if x["id"] != "tensorrt"]
     entry = {"id": "tensorrt", "label": "TensorRT", "device": "gpu", **status}
     service._environment = {**service._environment, "backends": [*keep, entry]}
@@ -61,6 +63,39 @@ def convolution(kind=TensorProto.FLOAT, *, quantized=False):
     made = b.model(nodes, [x], [y], constants)
     made.opset_import[0].version = 13
     return made.SerializeToString()
+
+
+# The tests with worker processes come first. The others start CUDA in this process, and a board
+# with 2 GB has no room for both.
+
+
+def test_a_model_without_a_gpu_version_fails_openly(on_gpu, register, fast_config):
+    node = helper.make_node("Det", ["x"], ["y"])  # TensorRT has no such operator.
+    x, y = b.value("x", b.FLOAT, [2, 2]), b.value("y", b.FLOAT, [])
+    model = register(b.model([node], [x], [y]))
+    assert model.check_for("cpu").ok
+    check = model.check_for("tensorrt")
+    assert not check.ok
+    assert "Operator Det" in check.message
+    with pytest.raises(EdgeGaugeError, match="failed its test on tensorrt"):
+        on_gpu.submit(model.id, fast_config(backend="tensorrt"))
+
+
+def test_a_run_keeps_build_load_and_inference_apart(on_gpu, register, fast_config, settings):
+    model = register(convolution())
+    run = on_gpu.submit(model.id, fast_config(backend="tensorrt", concurrency=2))
+    base = on_gpu.submit(model.id, fast_config(concurrency=2))
+    on_gpu.execute([run.id, base.id])
+    done = on_gpu.store.get_run(run.id)
+    assert done.status is RunStatus.COMPLETED, done.error_message
+    assert done.summary["errors"]["count"] == 0
+    assert done.summary["build"]["ms"] > 0
+    assert done.summary["build"]["engine_mb"] > 0
+    assert done.summary["cpu_difference"] < 0.001
+    assert list(settings.engines_dir.iterdir()) == []
+    result = on_gpu.compare(base.id, [run.id], Thresholds())["candidates"][0]
+    assert result["blockers"] == []
+    assert [c["factor"] for c in result["changed"]] == ["backend"]
 
 
 @pytest.mark.parametrize(
@@ -200,32 +235,3 @@ def test_clients_do_not_mix_up_their_data(tensorrt):
 
     with ThreadPoolExecutor(8) as pool:
         assert all(pool.map(ask, range(400)))
-
-
-def test_a_model_without_a_gpu_version_fails_openly(on_gpu, register, fast_config):
-    node = helper.make_node("Det", ["x"], ["y"])  # TensorRT has no such operator.
-    x, y = b.value("x", b.FLOAT, [2, 2]), b.value("y", b.FLOAT, [])
-    model = register(b.model([node], [x], [y]))
-    assert model.check_for("cpu").ok
-    check = model.check_for("tensorrt")
-    assert not check.ok
-    assert "Operator Det" in check.message
-    with pytest.raises(EdgeGaugeError, match="failed its test on tensorrt"):
-        on_gpu.submit(model.id, fast_config(backend="tensorrt"))
-
-
-def test_a_run_keeps_build_load_and_inference_apart(on_gpu, register, fast_config, settings):
-    model = register(convolution())
-    run = on_gpu.submit(model.id, fast_config(backend="tensorrt", concurrency=2))
-    base = on_gpu.submit(model.id, fast_config(concurrency=2))
-    on_gpu.execute([run.id, base.id])
-    done = on_gpu.store.get_run(run.id)
-    assert done.status is RunStatus.COMPLETED, done.error_message
-    assert done.summary["errors"]["count"] == 0
-    assert done.summary["build"]["ms"] > 0
-    assert done.summary["build"]["engine_mb"] > 0
-    assert done.summary["cpu_difference"] < 0.001
-    assert list(settings.engines_dir.iterdir()) == []
-    result = on_gpu.compare(base.id, [run.id], Thresholds())["candidates"][0]
-    assert result["blockers"] == []
-    assert [c["factor"] for c in result["changed"]] == ["backend"]
