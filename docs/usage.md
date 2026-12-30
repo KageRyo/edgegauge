@@ -9,6 +9,7 @@ $ edgegauge env                                   # this machine, and which back
 $ edgegauge models add model.onnx --name detector --version 2
 $ edgegauge models add bert.onnx --dim sequence=128 --input-range input_ids=0:30522
 $ edgegauge run detector:2 --backend cuda --batch-size 8 --rounds 5
+$ edgegauge run detector:2 --backend tensorrt     # builds the engine first, which takes a while
 $ edgegauge runs list
 $ edgegauge compare BASELINE_RUN CANDIDATE_RUN --max-p50 5
 $ edgegauge runs export RUN -o result.json        # or .csv for the raw samples
@@ -17,6 +18,10 @@ $ edgegauge runs export RUN -o result.json        # or .csv for the raw samples
 `edgegauge COMMAND --help` lists all options. Most commands accept `--json`.
 
 A model whose first axis is dynamic can be measured with any batch size. For a fixed input, the batch size only says how many items one inference counts as: 1, or the size of the first axis. Other dynamic dimensions need `--dim`. Integer inputs get the values 0 and 1 unless `--input-range` says otherwise, since larger ids may not exist in the model.
+
+**TensorRT** takes its precision from the model file. For 16 bits convert the model, for 8 bits quantize it in the QDQ format with zero points of 0. [`examples/convert_models.py`](../examples/convert_models.py) does both. `--threads` and `--optimization` are settings of ONNX Runtime and are refused here.
+
+`edgegauge models show MODEL` lists which operators run on which device, and why a backend refused the model.
 
 ### Repeat a result
 

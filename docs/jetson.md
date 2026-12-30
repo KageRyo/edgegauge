@@ -14,6 +14,10 @@ Everything goes into one folder. No system package is installed or changed, and 
 
 The results are in [results.md](results.md#jetson-nano-2-gb).
 
+### 16-bit models
+
+TensorRT 8.2.1 accepts a model with 16-bit weights and calculates wrong results with it. For MobileNetV2 the cosine similarity with the outputs of the CPU was 0.25 instead of 1. EdgeGauge therefore gives TensorRT before version 10 the same weights in 32 bits and allows it to use 16-bit kernels. The results are then right. Each run [checks that](methodology.md#are-the-results-right).
+
 ## Install
 
 **1. On a PC with Docker**, build the Python bindings of TensorRT. JetPack has them only for its own Python 3.6, and EdgeGauge needs 3.11. The [recipe](../scripts/jetson/Dockerfile) compiles NVIDIA's sources of version 8.2.1. One of the files needs 1 GB of memory to compile, which is why this does not happen on the board.
@@ -60,7 +64,7 @@ To look at the results on another computer, start `edgegauge serve` on the board
 
 EdgeGauge needs ONNX Runtime 1.24 or newer. For JetPack 4.6 there is no such build with CUDA, only older ones for Python 3.6. To have a number for comparison, [`ort_cuda.py`](../scripts/jetson/ort_cuda.py) repeats the procedure of EdgeGauge with one of those: the same input data, a new process per round, warm-up, then single calls. It prints the digest of the input data, which must match the one EdgeGauge shows.
 
-The results on the next page come from ONNX Runtime 1.10.0, the wheel in the image `dustynv/onnxruntime:r32.7.1`, with NumPy 1.19.4, both unpacked into a folder of their own.
+The [results](results.md#cuda-for-comparison) come from ONNX Runtime 1.10.0, the wheel in the image `dustynv/onnxruntime:r32.7.1`, with NumPy 1.19.4, both unpacked into a folder of their own.
 
 ```console
 $ PYTHONPATH=site python3 scripts/jetson/ort_cuda.py data/models/mobilenetv2-12.onnx --iterations 500

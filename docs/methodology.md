@@ -14,7 +14,7 @@ All of them use `time.perf_counter_ns`.
 
 ## What one run does
 
-With TensorRT, a run first compiles the model for this GPU and this input shape. Then each round starts a new process and repeats these steps:
+With TensorRT, a run first compiles the model for this GPU and this input shape. On every GPU backend, one result is then [compared with the CPU](#are-the-results-right). After that, each round starts a new process and repeats these steps:
 
 1. Create up to 8 different input batches from the seed.
 2. Load the model.
@@ -33,6 +33,20 @@ Rounds repeat this because results differ more between process launches than wit
 **Throughput** is the number of successful items divided by the time from the first start to the last end. Each stage has its own. The value for inference is what the runtime can do, and the one for end to end is what a Python service with this encoding could deliver.
 
 **Items** are inferences times the batch size. A model with a fixed input counts one item per inference unless you enter the size of its first axis, because the file does not say whether `[3, 224, 224]` is one image or three of something.
+
+## Are the results right?
+
+A backend can be fast and wrong. Before the first round of a run on a GPU, a process of its own runs one input through exactly what is about to be measured, and through the same model file on the CPU. The run stores how far the two are apart: the length of the difference divided by the length of the larger result, for the worst output.
+
+| Difference | What it means |
+|---|---|
+| Below 1% | Normal for 32-bit and 16-bit models |
+| Around 20% | Seen with 8-bit models, because every backend rounds differently in every layer |
+| Above 50% | The run gets a warning, because the results have little in common |
+
+This found a real problem: TensorRT 8.2 on the Jetson Nano accepted a model with 16-bit weights, was fast, and returned wrong results. EdgeGauge now [passes the weights in another form](jetson.md#16-bit-models).
+
+The check says whether a backend calculates the model correctly. It does not say how good the model is.
 
 ## Statistics
 
@@ -64,7 +78,7 @@ A metric counts as worse when both are true:
 
 If only the first is true, the result is *inconclusive* and more rounds are needed.
 
-**Runs that were measured one after the other need twice the limit.** The rounds of one run resemble each other more than two runs do, because temperature, clocks and the placement on processor cores change slowly. On the desktop PC of the [results](results.md#the-same-model-twice), a model of 0.6 ms compared with itself differed by up to 15%, with rounds that agreed. With the plain limit, 9 of 24 such comparisons ended with a wrong verdict. With twice the limit none did, and neither did any of 8 comparisons by `gate`, which alternates the rounds and therefore keeps the plain limit.
+**Runs that were measured one after the other need twice the limit.** The rounds of one run resemble each other more than two runs do, because temperature, clocks and the placement on processor cores change slowly. On the desktop PC of the [results](results.md#the-same-model-twice), a model of 0.6 ms compared with itself differed by up to 15%, with rounds that agreed. With the plain limit, 10 of 24 such comparisons ended with a wrong verdict. With twice the limit none did, and neither did any of 8 comparisons by `gate`, which alternates the rounds and therefore keeps the plain limit.
 
 How often would pure chance satisfy the second rule? If all rounds were draws from the same distribution, three against three would separate this way in 1 of 20 cases per metric, and five against five in 1 of 252. Alternating rounds come close to that. The verdict looks at three metrics, so with three rounds chance alone is not that rare. The limit filters most of it. For decisions that matter use `gate` with five rounds, its default.
 
