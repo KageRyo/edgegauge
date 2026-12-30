@@ -222,7 +222,8 @@ def test_registering_a_known_file_does_not_wait(service, settings, register):
 
 def test_progress_never_goes_back(service, register, fast_config):
     register(b.slow(repeats=30))
-    run = service.submit("model", fast_config(iterations=40, intra_op_threads=1))
+    # Workers report twice a second, so a round has to take longer than that on a fast machine too.
+    run = service.submit("model", fast_config(iterations=200, intra_op_threads=1))
     seen = []
     service.execute([run.id], on_progress=lambda _, state: seen.append(state["percent"]))
     assert seen == sorted(seen)
