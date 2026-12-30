@@ -3,8 +3,9 @@ FROM ghcr.io/astral-sh/uv:0.13-python3.13-trixie-slim AS build
 ARG EXTRA=cpu
 ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy UV_PYTHON_DOWNLOADS=never
 WORKDIR /app
-COPY pyproject.toml uv.lock README.md LICENSE ./
+COPY pyproject.toml uv.lock ./
 RUN uv sync --frozen --no-dev --no-install-project --extra "$EXTRA"
+COPY README.md LICENSE ./
 COPY src ./src
 RUN uv build --wheel --out-dir /dist
 

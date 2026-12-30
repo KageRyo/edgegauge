@@ -57,6 +57,8 @@ dev = [
 browser = ["playwright>=1.49"]
 
 [tool.uv]
+# The build tool is not in uv.lock.
+build-constraint-dependencies = ["hatchling==1.33.0"]
 conflicts = [[{ extra = "cpu" }, { extra = "gpu" }]]
 default-groups = ["dev"]
 
