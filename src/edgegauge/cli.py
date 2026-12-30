@@ -45,7 +45,7 @@ err = Console(stderr=True)
 _state: dict[str, Path | None] = {"data_dir": None}
 
 JsonFlag = Annotated[bool, typer.Option("--json", help="Print JSON instead of a table.")]
-Backend = Annotated[str, typer.Option(help="cpu or cuda.")]
+Backend = Annotated[str, typer.Option(help="cpu, cuda or tensorrt.")]
 BatchSize = Annotated[int, typer.Option(help="Items per inference.")]
 Concurrency = Annotated[int, typer.Option(help="Clients that send requests at the same time.")]
 Warmup = Annotated[int, typer.Option(help="Inferences before measuring, per round.")]

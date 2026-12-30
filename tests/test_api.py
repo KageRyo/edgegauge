@@ -99,6 +99,14 @@ def test_stopping_the_server_closes_the_active_run(settings, cpu_environment):
     assert app.state.service.store.get_run(run["id"]).error_code == "interrupted"
 
 
+def test_csv_names_the_runtime_that_was_used(client):
+    upload(client)
+    wait(client, start(client).json()["id"])
+    row = next(csv.DictReader(io.StringIO(client.get("/api/v1/runs/export.csv").text)))
+    assert row["runtime"].startswith("ONNX Runtime 1.")
+    assert (row["graph_optimization"], row["engine_build_ms"]) == ("all", "")
+
+
 def test_problems_have_a_code_and_a_message(client):
     assert error(client.get("/api/v1/runs/nope")) == (404, "not_found")
     assert error(client.get("/api/v1/nope")) == (404, "http_error")

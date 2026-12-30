@@ -152,7 +152,7 @@ def _differences(
         factors += differs(label, getattr(base.config, key), getattr(cand.config, key))
 
     base_env, cand_env = base.environment or {}, cand.environment or {}
-    base_runtime, cand_runtime = _runtime(base), _runtime(cand)
+    base_runtime, cand_runtime = runtime_of(base), runtime_of(cand)
     # ONNX Runtime against TensorRT is already covered by the backend.
     if base_runtime.rpartition(" ")[0] == cand_runtime.rpartition(" ")[0]:
         factors += differs("runtime version", base_runtime, cand_runtime)
@@ -185,7 +185,8 @@ def _differences(
     return changed, blockers, notes
 
 
-def _runtime(run: RunRecord) -> str:
+def runtime_of(run: RunRecord) -> str:
+    """Name and version of the runtime that a run used."""
     environment = run.environment or {}
     for backend in environment.get("backends", []):
         if backend["id"] == run.config.backend and "version" in backend:

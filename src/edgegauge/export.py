@@ -8,6 +8,7 @@ from collections.abc import Iterable, Iterator
 from typing import Any
 
 from edgegauge import __version__
+from edgegauge.compare import runtime_of
 from edgegauge.schemas import RunRecord
 from edgegauge.store import SAMPLE_COLUMNS, SampleRow
 
@@ -35,6 +36,7 @@ RUN_COLUMNS = (
     "end_to_end_p50_ms",
     "end_to_end_p95_ms",
     "end_to_end_p99_ms",
+    "engine_build_ms",
     "load_median_ms",
     "first_inference_median_ms",
     "items_per_second",
@@ -44,10 +46,15 @@ RUN_COLUMNS = (
     "peak_memory_mb",
     "gpu_utilization_mean_pct",
     "gpu_memory_peak_mb",
+    "gpu_clock_mean_mhz",
+    "gpu_power_mean_w",
+    "gpu_temperature_max_c",
+    "cpu_temperature_max_c",
     "machine",
     "cpu",
     "gpu",
-    "onnxruntime",
+    "power_mode",
+    "runtime",
     "created_at",
     "error",
 )
@@ -99,9 +106,11 @@ def _run_row(run: RunRecord) -> list[Any]:
         config.rounds,
         config.seed,
         environment.get("effective_threads"),
-        config.graph_optimization,
+        # TensorRT has no such setting.
+        None if config.backend == "tensorrt" else config.graph_optimization,
         *(value("latency_ms", "inference", p) for p in ("p50", "p95", "p99")),
         *(value("latency_ms", "end_to_end", p) for p in ("p50", "p95", "p99")),
+        value("build", "ms"),
         value("load_ms", "median"),
         value("first_inference_ms", "median"),
         value("throughput", "items_per_second"),
@@ -111,10 +120,15 @@ def _run_row(run: RunRecord) -> list[Any]:
         value("resources", "memory", "peak_mb"),
         value("resources", "gpu", "utilization_mean_pct"),
         value("resources", "gpu", "memory_peak_mb"),
+        value("resources", "gpu", "clock_mean_mhz"),
+        value("resources", "gpu", "power_mean_w"),
+        value("resources", "gpu", "temperature_max_c"),
+        value("resources", "cpu", "temperature_max_c"),
         environment.get("fingerprint"),
         environment.get("cpu"),
         environment.get("gpu_name"),
-        environment.get("runtime", {}).get("onnxruntime"),
+        environment.get("power_mode"),
+        runtime_of(run) if environment else None,
         run.created_at,
         run.error_code,
     ]
