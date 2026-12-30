@@ -93,6 +93,18 @@ def placement(args):
     return found
 
 
+def difference(args):
+    """How far one result is from that of the CPU, relative to its size, as EdgeGauge has it."""
+    pool, _ = make_inputs([args.batch_size, 3, 224, 224], args.seed)
+    results = []
+    for provider in ("CPUExecutionProvider", args.provider):
+        session = open_session(args.model, provider)
+        output = session.run(None, {session.get_inputs()[0].name: pool[0]})[0]
+        results.append(output.astype(np.float64).ravel())
+    distance = np.linalg.norm(results[0] - results[1])
+    print(json.dumps(distance / max(np.linalg.norm(r) for r in results)))
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("model")
@@ -103,7 +115,7 @@ def main():
     parser.add_argument("--batch-size", type=int, default=1)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--output")
-    parser.add_argument("--child", choices=("round", "log"), help=argparse.SUPPRESS)
+    parser.add_argument("--child", choices=("round", "log", "difference"), help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.child == "round":
         return measure(args)
@@ -111,13 +123,19 @@ def main():
         open_session(args.model, args.provider, verbose=True)
         return None
 
+    if args.child == "difference":
+        return difference(args)
+
     import onnxruntime as ort
+
+    def child(task):
+        command = [sys.executable, __file__, *sys.argv[1:], "--child", task]
+        done = subprocess.run(command, stdout=subprocess.PIPE, check=True)
+        return json.loads(done.stdout.decode())
 
     rounds = []
     for number in range(1, args.rounds + 1):
-        command = [sys.executable, __file__, *sys.argv[1:], "--child", "round"]
-        done = subprocess.run(command, stdout=subprocess.PIPE, check=True)
-        rounds.append(json.loads(done.stdout.decode()))
+        rounds.append(child("round"))
         print("round", number, "p50 {:.2f} ms".format(np.median(rounds[-1]["samples_ms"])))
     samples = np.concatenate([r["samples_ms"] for r in rounds])
     sha256 = hashlib.sha256(Path(args.model).read_bytes()).hexdigest()
@@ -135,6 +153,7 @@ def main():
         "items_per_second": float(np.mean([r["items_per_second"] for r in rounds])),
         "load_ms": float(np.median([r["load_ms"] for r in rounds])),
         "first_inference_ms": float(np.median([r["first_inference_ms"] for r in rounds])),
+        "cpu_difference": child("difference"),
         "placement": placement(args),
         "rounds": rounds,
     }
