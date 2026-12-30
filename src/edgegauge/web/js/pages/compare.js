@@ -9,7 +9,7 @@ const VERDICTS = {
   improvement: { text: "Faster than the baseline", tone: "good" },
   no_change: { text: "No relevant change", tone: "good" },
   inconclusive: { text: "Not clear yet", tone: "unsure" },
-  not_comparable: { text: "No verdict, because the work was different", tone: "unsure" },
+  not_comparable: { text: "No verdict, because these runs are not comparable", tone: "unsure" },
 };
 const RESULTS = {
   regression: html`<span class="bad">Over the limit</span>`,
@@ -73,6 +73,7 @@ function labels(runs) {
     const c = r.config;
     return [
       varies((x) => x.model_name + x.model_version) && `${r.model_name}:${r.model_version}`,
+      varies((x) => x.environment.cpu) && r.environment.cpu,
       varies((x) => x.config.backend) && (BACKENDS[c.backend] ?? c.backend),
       varies((x) => x.config.batch_size) && `batch ${c.batch_size}`,
       varies((x) => x.config.concurrency) && `${c.concurrency} client${c.concurrency === 1 ? "" : "s"}`,

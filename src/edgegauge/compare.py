@@ -187,7 +187,10 @@ def _differences(
     same_input = base.input_digest == cand.input_digest
     if not same_input and differs("dimensions", base.config.dims, cand.config.dims):
         blockers.append("The input dimensions are different.")
-    if differs("machine", base_env.get("fingerprint"), cand_env.get("fingerprint")):
+    if base_env.get("fingerprint") != cand_env.get("fingerprint"):
+        # The id tells people little, but the name does not always differ.
+        shown = "cpu" if base_env.get("cpu") != cand_env.get("cpu") else "fingerprint"
+        differs("machine", base_env.get(shown), cand_env.get(shown))
         blockers.append("The runs were made on different machines or with different limits.")
 
     if not same_input and not blockers:
