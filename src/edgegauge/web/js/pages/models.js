@@ -34,11 +34,11 @@ function ModelTable({ models }) {
           <tr>
             <th>Model</th>
             <th>Version</th>
-            <th>Inputs</th>
+            <th class="wide">Inputs</th>
             <th class="num">Size</th>
-            <th class="num">Operators</th>
+            <th class="num wide">Operators</th>
             <th>Works on</th>
-            <th>SHA-256</th>
+            <th class="wide">SHA-256</th>
           </tr>
         </thead>
         <tbody>
@@ -47,11 +47,11 @@ function ModelTable({ models }) {
               <tr key=${m.id}>
                 <td class="name"><a href=${`#/models/${m.id}`}>${m.name}</a></td>
                 <td>${m.version}</td>
-                <td>${m.inputs.map((i) => html`<div>${i.dtype} ${shape(i.shape)}</div>`)}</td>
+                <td class="wide">${m.inputs.map((i) => html`<div>${i.dtype} ${shape(i.shape)}</div>`)}</td>
                 <td class="num">${bytes(m.size_bytes)}</td>
-                <td class="num">${m.node_count}</td>
+                <td class="num wide">${m.node_count}</td>
                 <td>${m.checks.filter((c) => c.ok).map((c) => BACKENDS[c.backend] ?? c.backend).join(", ")}</td>
-                <td><code title=${m.sha256}>${m.sha256.slice(0, 12)}</code></td>
+                <td class="wide"><code title=${m.sha256}>${m.sha256.slice(0, 12)}</code></td>
               </tr>
             `,
           )}

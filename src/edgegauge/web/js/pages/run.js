@@ -121,10 +121,10 @@ function Results({ run }) {
               <th class="num">p50</th>
               <th class="num">p95</th>
               <th class="num">p99</th>
-              <th class="num">Mean</th>
-              <th class="num">Slowest</th>
+              <th class="num wide">Mean</th>
+              <th class="num wide">Slowest</th>
               <th class="num">Items/s</th>
-              <th><${RulerScale} domain=${domain} /></th>
+              <th class="wide"><${RulerScale} domain=${domain} /></th>
             </tr>
           </thead>
           <tbody>
@@ -139,52 +139,60 @@ function Results({ run }) {
             ].map(
               ([label, note, l, speed]) => html`<tr>
                 <td><b>${label}</b><div class="small quiet">${note}</div></td>
-                ${[l?.p50, l?.p95, l?.p99, l?.mean, l?.max, speed].map((v) => html`<td class="num">${number(v)}</td>`)}
-                <td>${l && html`<${Ruler} latency=${l} domain=${domain} />`}</td>
+                ${[l?.p50, l?.p95, l?.p99].map((v) => html`<td class="num">${number(v)}</td>`)}
+                ${[l?.mean, l?.max].map((v) => html`<td class="num wide">${number(v)}</td>`)}
+                <td class="num">${number(speed)}</td>
+                <td class="wide">${l && html`<${Ruler} latency=${l} domain=${domain} />`}</td>
               </tr>`,
             )}
           </tbody>
         </table>
       </div>
-      <dl class="figures">
-        ${s.build &&
-        html`<${Figure}
-          label="Engine build"
-          value=${html`${number(s.build.ms / 1000)} <small>s</small>`}
-          note=${`Once per run, ${number(s.build.engine_mb)} MB`}
-        />`}
-        <${Figure}
-          label="Model load"
-          value=${ms(s.load_ms.median)}
-          note=${`${number(s.load_ms.min)} to ${number(s.load_ms.max)} ms`}
-        />
-        <${Figure} label="First inference" value=${ms(s.first_inference_ms?.median)} note="Before warm-up" />
-        <${Figure} label="Errors" value=${percent(s.errors.rate * 100, s.errors.count ? 1 : 0)} note=${`${s.errors.count} of ${number(s.errors.total)}`} />
-        <${Figure}
-          label="CPU"
-          value=${html`${number(cpu.cores_used)} <small>cores busy</small>`}
-          note=${`${percent(cpu.utilization_pct)} of this machine`}
-        />
-        <${Figure}
-          label="Peak memory"
-          value=${megabytes(memory.peak_mb)}
-          note=${`${megabytes(memory.before_load_mb)} before loading`}
-        />
-        ${gpu &&
-        html`<${Figure}
-            label="GPU load"
-            value=${percent(gpu.utilization_mean_pct)}
-            note=${gpu.clock_mean_mhz ? `Whole device, at ${number(gpu.clock_mean_mhz)} MHz` : "Whole device, sampled"}
-          />
-          ${gpu.memory_peak_mb !== null &&
+      <div class="figures">
+        <h3>Before the first result</h3>
+        <dl>
+          ${s.build &&
           html`<${Figure}
-            label="GPU memory"
-            value=${megabytes(gpu.memory_peak_mb)}
-            note=${`Whole device, ${megabytes(gpu.memory_before_mb)} before`}
+            label="Engine build"
+            value=${html`${number(s.build.ms / 1000)} <small>s</small>`}
+            note=${`Once per run, ${number(s.build.engine_mb)} MB`}
           />`}
-          ${known(gpu.power_mean_w) && html`<${Figure} label="GPU power" value=${html`${number(gpu.power_mean_w)} <small>W</small>`} note="Whole device, average" />`}`}
-        ${known(hottest) && html`<${Figure} label="Temperature" value=${html`${Math.round(hottest)} <small>°C</small>`} note="Highest while measuring" />`}
-      </dl>
+          <${Figure}
+            label="Model load"
+            value=${ms(s.load_ms.median)}
+            note=${`${number(s.load_ms.min)} to ${number(s.load_ms.max)} ms`}
+          />
+          <${Figure} label="First inference" value=${ms(s.first_inference_ms?.median)} note="Before warm-up" />
+        </dl>
+        <h3>While measuring</h3>
+        <dl>
+          <${Figure} label="Errors" value=${percent(s.errors.rate * 100, s.errors.count ? 1 : 0)} note=${`${s.errors.count} of ${number(s.errors.total)}`} />
+          <${Figure}
+            label="CPU"
+            value=${html`${number(cpu.cores_used)} <small>cores busy</small>`}
+            note=${`${percent(cpu.utilization_pct)} of this machine`}
+          />
+          <${Figure}
+            label="Peak memory"
+            value=${megabytes(memory.peak_mb)}
+            note=${`${megabytes(memory.before_load_mb)} before loading`}
+          />
+          ${gpu &&
+          html`<${Figure}
+              label="GPU load"
+              value=${percent(gpu.utilization_mean_pct)}
+              note=${gpu.clock_mean_mhz ? `Whole device, at ${number(gpu.clock_mean_mhz)} MHz` : "Whole device, sampled"}
+            />
+            ${gpu.memory_peak_mb !== null &&
+            html`<${Figure}
+              label="GPU memory"
+              value=${megabytes(gpu.memory_peak_mb)}
+              note=${`Whole device, ${megabytes(gpu.memory_before_mb)} before`}
+            />`}
+            ${known(gpu.power_mean_w) && html`<${Figure} label="GPU power" value=${html`${number(gpu.power_mean_w)} <small>W</small>`} note="Whole device, average" />`}`}
+          ${known(hottest) && html`<${Figure} label="Temperature" value=${html`${Math.round(hottest)} <small>°C</small>`} note="Highest value" />`}
+        </dl>
+      </div>
       ${gpu && html`<${Placement} operators=${s.operators} />`}
       ${known(s.cpu_difference) && html`<p class="small quiet">${sameAsCpu(s.cpu_difference)}</p>`}
     </section>

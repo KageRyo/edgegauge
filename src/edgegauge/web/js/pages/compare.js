@@ -1,7 +1,7 @@
 import { html, useEffect, useMemo, useState } from "../../vendor/htm-preact.js";
 import { request, useResource } from "../api.js";
-import { Distribution, Legend, RoundDots, SERIES } from "../charts.js";
-import { BACKENDS, change, number } from "../format.js";
+import { Distribution, Gauge, Legend, RoundDots, SERIES } from "../charts.js";
+import { BACKENDS, change, ms, number } from "../format.js";
 import { Field, go, Problem } from "../parts.js";
 
 const VERDICTS = {
@@ -108,8 +108,34 @@ function Comparison({ result, ids, limits, setLimits, setBaseline }) {
   );
   const metrics = result.candidates[0].metrics;
   const judged = result.candidates.some((c) => c.verdict !== "not_comparable");
+  const p50 = result.candidates.map((c) => c.metrics.find((m) => m.key === "p50"));
 
   return html`
+    <section class="panel stack-s">
+      <h2>Median time per inference, against ${names[0]}</h2>
+      <${Gauge}
+        limit=${p50[0].threshold_pct ?? 0}
+        rows=${result.candidates.map((c, i) => {
+          const { baseline, candidate, candidate_rounds: rounds, verdict } = p50[i];
+          const usable = c.verdict !== "not_comparable" && baseline > 0 && candidate > 0;
+          return {
+            name: names[i + 1],
+            color: SERIES[i + 1],
+            factor: usable ? candidate / baseline : null,
+            rounds: usable ? rounds.map((r) => r / baseline) : [],
+            result: html`
+              <b class=${VERDICTS[verdict ?? "not_comparable"].tone}>${usable ? times(candidate / baseline) : "Not comparable"}</b>
+              <span class="quiet small">${ms(candidate)} ${usable ? "instead of" : "and"} ${ms(baseline)}</span>
+            `,
+          };
+        })}
+      />
+      ${judged &&
+      html`<p class="quiet small measure">
+        Every needle is the p50 of one run, and the dots are its rounds. The grey zone is the change you allow.
+      </p>`}
+    </section>
+
     <form class="fields" onSubmit=${(e) => e.preventDefault()}>
       <label>
         Baseline
@@ -196,19 +222,27 @@ function Comparison({ result, ids, limits, setLimits, setBaseline }) {
   `;
 }
 
+/** "3.3 times as fast". A small change is easier to read in percent. */
+function times(factor) {
+  if (factor <= 1 / 1.5) return `${number(1 / factor)} times as fast`;
+  if (factor >= 1.5) return `${number(factor)} times as long`;
+  const difference = Math.abs(factor - 1) * 100;
+  return difference < 0.5 ? "Equally fast" : `${difference.toFixed(0)}% ${factor < 1 ? "less" : "more"} time`;
+}
+
 const text = (value) => (value !== null && typeof value === "object" ? JSON.stringify(value) : String(value ?? "unknown"));
 
 function MetricTable({ metrics, judged }) {
   return html`
     <div class="scroll">
-      <table>
+      <table class="metrics">
         <thead>
           <tr>
             <th>Metric</th>
             <th class="num">Baseline</th>
             <th class="num">Candidate</th>
             <th class="num">Change</th>
-            ${judged && html`<th class="num">Limit</th><th>Result</th>`}
+            ${judged && html`<th class="num wide">Limit</th><th>Result</th>`}
           </tr>
         </thead>
         <tbody>
@@ -219,7 +253,7 @@ function MetricTable({ metrics, judged }) {
               <td class="num">${number(m.candidate)}</td>
               <td class="num">${change(m.change_pct)}</td>
               ${judged &&
-              html`<td class="num">${m.threshold_pct === null ? "" : `${m.lower_is_better ? "+" : "−"}${m.threshold_pct}%`}</td>
+              html`<td class="num wide">${m.threshold_pct === null ? "" : `${m.lower_is_better ? "+" : "−"}${m.threshold_pct}%`}</td>
                 <td>${m.verdict && RESULTS[m.verdict]}</td>`}
             </tr>`,
           )}

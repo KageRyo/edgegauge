@@ -1,7 +1,7 @@
 import { html, useMemo, useState } from "../vendor/htm-preact.js";
 import { request, useAction } from "./api.js";
 import { Ruler, RulerScale, rulerDomain } from "./charts.js";
-import { BACKENDS, number, percent, when } from "./format.js";
+import { BACKENDS, number, percent, plural, when } from "./format.js";
 
 export const go = (hash) => {
   location.hash = hash;
@@ -39,7 +39,7 @@ export function Status({ run }) {
           <path d=${state.icon} />
         </svg>
       </span>
-      ${label}
+      <span class=${run.status === "completed" ? "wide" : ""}>${label}</span>
     </span>
   `;
 }
@@ -82,6 +82,11 @@ export function Placement({ operators = {}, placement = countNodes(operators) })
 export const mostlyOnCpu = (check) =>
   check?.backend === "cuda" && (check.placement.CPU ?? 0) > (check.placement.CUDA ?? 0);
 
+/** The settings in words, for narrow screens without those columns. */
+function settings({ backend, batch_size: batch, concurrency }) {
+  return `${BACKENDS[backend] ?? backend}, ${batch > 1 ? `batch ${batch}, ` : ""}${concurrency > 1 ? `${plural(concurrency, "client")}, ` : ""}`;
+}
+
 /** Table of runs. With `selected` and `onSelect`, completed runs get a checkbox. */
 export function RunTable({ runs, selected, onSelect, showModel = true }) {
   const domain = useMemo(() => rulerDomain(runs), [runs]);
@@ -90,16 +95,16 @@ export function RunTable({ runs, selected, onSelect, showModel = true }) {
       <table>
         <thead>
           <tr>
-            ${onSelect && html`<th><span class="small">Compare</span></th>`}
+            ${onSelect && html`<th><span class="small wide">Compare</span></th>`}
             <th>${showModel ? "Model" : "Run"}</th>
-            <th>Backend</th>
-            <th class="num">Batch</th>
-            <th class="num">Clients</th>
+            <th class="wide">Backend</th>
+            <th class="num wide">Batch</th>
+            <th class="num wide">Clients</th>
             <th>Status</th>
             <th class="num">p50 ms</th>
-            <th>${domain ? html`<${RulerScale} domain=${domain} />` : "p50 to p99"}</th>
-            <th class="num">Items/s</th>
-            <th>Started</th>
+            <th class="wide">${domain ? html`<${RulerScale} domain=${domain} />` : "p50 to p99"}</th>
+            <th class="num wide">Items/s</th>
+            <th class="wide">Started</th>
           </tr>
         </thead>
         <tbody>
@@ -118,15 +123,18 @@ export function RunTable({ runs, selected, onSelect, showModel = true }) {
                     onChange=${() => onSelect(run.id)}
                   />
                 </td>`}
-                <td class="name"><a href=${`#/runs/${run.id}`}>${name}</a></td>
-                <td>${BACKENDS[run.config.backend] ?? run.config.backend}</td>
-                <td class="num">${run.config.batch_size}</td>
-                <td class="num">${run.config.concurrency}</td>
+                <td class="name">
+                  <a href=${`#/runs/${run.id}`}>${name}</a>
+                  <div class="narrow small quiet">${settings(run.config)}${when(run.created_at)}</div>
+                </td>
+                <td class="wide">${BACKENDS[run.config.backend] ?? run.config.backend}</td>
+                <td class="num wide">${run.config.batch_size}</td>
+                <td class="num wide">${run.config.concurrency}</td>
                 <td><${Status} run=${run} /></td>
                 <td class="num">${latency ? number(latency.p50) : ""}</td>
-                <td>${latency && html`<${Ruler} latency=${latency} domain=${domain} />`}</td>
-                <td class="num">${run.summary ? number(run.summary.throughput.items_per_second) : ""}</td>
-                <td class="quiet">${when(run.created_at)}</td>
+                <td class="wide">${latency && html`<${Ruler} latency=${latency} domain=${domain} />`}</td>
+                <td class="num wide">${run.summary ? number(run.summary.throughput.items_per_second) : ""}</td>
+                <td class="quiet wide">${when(run.created_at)}</td>
               </tr>
             `;
           })}
@@ -156,7 +164,7 @@ export function RunForm({ model, environment }) {
   const check = (id) => model.checks.find((c) => c.backend === id);
   const problem = (backend) => {
     if (!backend.available) return backend.reason;
-    if (check(backend.id) && !check(backend.id).ok) return `The model failed its test: ${check(backend.id).message}`;
+    if (check(backend.id) && !check(backend.id).ok) return "This model did not pass its test here. Backend check has the reason.";
     return null;
   };
   const usable = environment.backends.filter((b) => !problem(b));

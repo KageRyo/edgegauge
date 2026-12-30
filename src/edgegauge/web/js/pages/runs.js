@@ -1,5 +1,6 @@
 import { html, useState } from "../../vendor/htm-preact.js";
 import { useResource } from "../api.js";
+import { BACKENDS } from "../format.js";
 import { go, Problem, RunTable } from "../parts.js";
 
 const active = (page) => page.items.some((r) => r.status === "queued" || r.status === "running");
@@ -29,16 +30,7 @@ export function RunsPage() {
     <div class="stack">
       <div class="head">
         <h1>Runs</h1>
-        <div class="row">
-          <a class="button" href="/api/v1/runs/export.csv" download>Download CSV</a>
-          <button
-            class="primary"
-            disabled=${selected.length < 2}
-            onClick=${() => go(`/compare?runs=${selected.join(",")}`)}
-          >
-            ${selected.length < 2 ? "Select runs to compare" : `Compare ${selected.length} runs`}
-          </button>
-        </div>
+        <a class="button" href="/api/v1/runs/export.csv" download>Download CSV</a>
       </div>
       <${Problem} error=${error} />
       <div class="fields">
@@ -60,10 +52,33 @@ export function RunsPage() {
         </label>
       </div>
       ${runs?.items.length > 0 &&
-      html`<${RunTable} runs=${runs.items} selected=${selected} onSelect=${toggle} />`}
+      html`<div class="stack-s">
+        <p class="quiet">Select two to four runs to compare them.</p>
+        <${RunTable} runs=${runs.items} selected=${selected} onSelect=${toggle} />
+      </div>`}
       ${runs && !runs.items.length && html`<p>No run matches these filters.</p>`}
       ${runs?.total > runs?.items.length &&
       html`<p class="quiet small">Showing the newest ${runs.items.length} of ${runs.total}. The CSV has all of them.</p>`}
+      ${selected.length > 0 && html`<${Selection} ids=${selected} runs=${runs?.items ?? []} clear=${() => setSelected([])} />`}
+    </div>
+  `;
+}
+
+/** Stays at the bottom of the window, so that it is in reach anywhere in a long list. */
+function Selection({ ids, runs, clear }) {
+  const first = runs.find((r) => r.id === ids[0]);
+  return html`
+    <div class="selection">
+      <p role="status">
+        ${first && html`Baseline: <b>${first.model_name}:${first.model_version}</b> on ${BACKENDS[first.config.backend]}. `}
+        ${ids.length < 2 && "Select at least one more."}
+      </p>
+      <div class="row">
+        <button onClick=${clear}>Clear</button>
+        <button class="primary" disabled=${ids.length < 2} onClick=${() => go(`/compare?runs=${ids.join(",")}`)}>
+          Compare ${ids.length < 2 ? "" : `${ids.length} `}runs
+        </button>
+      </div>
     </div>
   `;
 }

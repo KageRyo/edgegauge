@@ -33,6 +33,8 @@ function App() {
     const update = () => {
       setCurrent(route());
       scrollTo(0, 0);
+      // Keyboard and screen reader users continue at the new page, not in the old position.
+      document.querySelector("main").focus({ preventScroll: true });
     };
     addEventListener("hashchange", update);
     return () => removeEventListener("hashchange", update);
@@ -51,7 +53,7 @@ function App() {
         )}
       </nav>
     </header>
-    <main>${page(current)}</main>
+    <main tabindex="-1">${page(current)}</main>
   `;
 }
 

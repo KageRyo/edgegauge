@@ -161,6 +161,80 @@ export function Legend({ items }) {
   `;
 }
 
+// The gauge: how many times as long a run takes as the baseline. The scale is logarithmic, so that
+// twice as fast and twice as slow are equally far from the middle.
+
+const GAUGE = { height: 34, track: 22, edge: 34 };
+
+function gaugeScale(rows, width) {
+  const all = rows.flatMap((r) => [r.factor, ...r.rounds]);
+  const low = Math.min(-1, Math.floor(Math.log2(Math.min(...all, 1))));
+  const high = Math.max(1, Math.ceil(Math.log2(Math.max(...all, 1))));
+  const steps = Array.from({ length: high - low + 1 }, (_, i) => low + i);
+  return { x: log([2 ** low, 2 ** high], [GAUGE.edge, width - GAUGE.edge]), steps };
+}
+
+const stepLabel = (step) => (step === 0 ? "same" : `${2 ** Math.abs(step)}× ${step < 0 ? "faster" : "slower"}`);
+
+/**
+ * One needle per run. `rows` have a name, a colour, a result to show and, if the run can be
+ * compared, a factor and the factors of its rounds. `limit` is the allowed change in percent.
+ */
+export function Gauge({ rows, limit }) {
+  const [ref, width] = useWidth();
+  // The needles start at the baseline and swing out once, which shows where they are read from.
+  const [swung, setSwung] = useState(false);
+  useEffect(() => {
+    if (!width) return undefined;
+    const timer = setTimeout(() => setSwung(true), 60);
+    return () => clearTimeout(timer);
+  }, [width > 0]);
+  const measured = rows.filter((r) => r.factor);
+  const { x, steps } = gaugeScale(measured, Math.max(width, 200));
+  const every = width / steps.length < 78 ? 2 : 1;
+  const share = 1 + limit / 100;
+  return html`
+    <div class="gauge">
+      ${rows.map(
+        (r) => html`
+          <div class="gauge-row">
+            <p class="gauge-name">${r.name}</p>
+            <div class="gauge-track">
+              ${width > 0 &&
+              r.factor &&
+              html`<svg width=${width} height=${GAUGE.height} aria-hidden="true">
+                <rect class="gauge-band" x=${x(1 / share)} y=${GAUGE.track - 9} width=${x(share) - x(1 / share)} height="18" />
+                <line class="axis-line" x1=${x(2 ** steps[0])} x2=${x(2 ** steps.at(-1))} y1=${GAUGE.track} y2=${GAUGE.track} />
+                <line class="gauge-zero" x1=${x(1)} x2=${x(1)} y1=${GAUGE.track - 9} y2=${GAUGE.track + 9} />
+                ${r.rounds.map((f) => html`<circle cx=${x(f)} cy=${GAUGE.track} r="4" fill=${r.color} opacity="0.45" />`)}
+                <g class="gauge-needle" style=${{ transform: `translateX(${swung ? x(r.factor) : x(1)}px)` }}>
+                  <path d=${`M-7 0H7L0 ${GAUGE.track - 9}Z`} fill=${r.color} />
+                  <line y1=${GAUGE.track - 10} y2=${GAUGE.track + 9} stroke=${r.color} stroke-width="3" />
+                </g>
+              </svg>`}
+            </div>
+            <div class="gauge-result">${r.result}</div>
+          </div>
+        `,
+      )}
+      <div class="gauge-row" aria-hidden="true">
+        <div class="gauge-track" ref=${ref}>
+          ${width > 0 &&
+          measured.length > 0 &&
+          html`<div class="chart"><svg width=${width} height="22">
+            ${steps
+              .filter((s) => s % every === 0)
+              .map((s) => html`
+                <line class="axis-line" x1=${x(2 ** s)} x2=${x(2 ** s)} y2="5" />
+                <text x=${x(2 ** s)} y="18" text-anchor="middle">${stepLabel(s)}</text>
+              `)}
+          </svg></div>`}
+        </div>
+      </div>
+    </div>
+  `;
+}
+
 // The latency ruler: p50, p95 and p99 of a run on a log scale. Rows in one table share the scale.
 
 export function rulerDomain(runs, extra = []) {

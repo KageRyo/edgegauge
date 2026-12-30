@@ -141,14 +141,28 @@ def test_first_visit_to_comparison(page, files):
     expect(boxes).to_have_count(2)
     for i in range(2):
         boxes.nth(i).check()
+    expect(page.get_by_role("status")).to_contain_text("Baseline: net:2 on CPU")
     page.get_by_role("button", name="Compare 2 runs").click()
     expect(page.get_by_role("heading", name="Compare 2 runs")).to_be_visible()
+    # The answer comes first: one needle on the gauge, with its meaning in words.
+    expect(page.locator(".gauge-needle")).to_have_count(1)
+    expect(page.locator(".gauge-result")).to_contain_text(re.compile("fast|long|time"))
     expect(page.get_by_role("link", name="net:1")).to_be_visible()
 
     # Changing a limit asks the server again.
     with page.expect_response(re.compile("p50_pct=250")):
         page.get_by_label("p50 may rise by %").fill("250")
     expect(page.get_by_role("cell", name="+250%")).to_be_visible()
+
+    page.set_viewport_size({"width": 360, "height": 700})
+    links = [page.url, page.get_by_role("link", name="net:1").get_attribute("href"), "#/runs"]
+    links.append(page.evaluate("fetch('/api/v1/models/net:1').then((r) => r.json())")["id"])
+    links[-1] = f"#/models/{links[-1]}"
+    for link in links:
+        page.goto(link if link.startswith("http") else f"/{link}")
+        expect(page.locator("table").first).to_be_visible()
+        # Charts follow the new width a moment later.
+        page.wait_for_function("document.documentElement.scrollWidth <= innerWidth", timeout=3000)
 
 
 def test_runs_of_a_jetson_and_of_older_versions_are_readable(page, files, folder):
@@ -183,7 +197,7 @@ def test_runs_of_a_jetson_and_of_older_versions_are_readable(page, files, folder
         environment["power_mode"] = "MAXN"
 
     rewrite(as_on_a_jetson)
-    figures = page.locator("dl.figures")
+    figures = page.locator(".figures")
     expect(figures).to_contain_text("Engine build74.0 s")
     expect(figures).to_contain_text("Whole device, at 922 MHz")
     expect(figures).to_contain_text("Temperature55 °C")
@@ -246,3 +260,20 @@ def test_narrow_screen_does_not_scroll_sideways(page):
         page.goto(f"/#/{path}")
         expect(page.locator("h1")).to_be_visible()
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), path
+
+
+def test_long_messages_and_names_fit_on_a_narrow_screen(page, files):
+    """An error of a runtime can be one long word, and so can a name."""
+    add_model(page, files("long.onnx", b.linear()), "v" * 64, name="n" * 64)
+    expect(page.get_by_role("button", name="Start benchmark")).to_be_visible()
+    replace = "(all) => all.forEach((e) => (e.textContent = 'kENABLE_'.repeat(20)))"
+    page.locator("small, p").evaluate_all(replace)
+    page.set_viewport_size({"width": 360, "height": 700})
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+
+
+def test_the_focus_moves_to_a_new_page(page):
+    page.goto("/#/models")
+    page.get_by_role("link", name="This machine").press("Enter")
+    expect(page.get_by_role("heading", name="This machine")).to_be_visible()
+    expect(page.locator("main")).to_be_focused()
