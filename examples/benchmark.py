@@ -95,8 +95,8 @@ def report(folder: Path) -> str:
         "",
         "| Model | Backend | p50 ms | p95 ms | p99 ms | Images/s | End to end p50 ms | "
         "Engine build s | Load ms | First inference ms | Memory MB | CPU cores | GPU load | "
-        "Hottest °C | GPU power W |",
-        "|---|---|" + "---:|" * 13,
+        "Hottest °C | GPU power W | Differs from CPU |",
+        "|---|---|" + "---:|" * 14,
     ]
     for run in runs:
         s = run["summary"]
@@ -113,7 +113,7 @@ def report(folder: Path) -> str:
             s["resources"]["memory"]["peak_mb"],
             cpu["cores_used"],
         ]
-        load = gpu.get("utilization_mean_pct")
+        load, difference = gpu.get("utilization_mean_pct"), s["cpu_difference"]
         cells = [
             f"[{run['model_version']}]({run['model_version']}-{run['config']['backend']}.json)",
             BACKENDS[run["config"]["backend"]],
@@ -121,8 +121,14 @@ def report(folder: Path) -> str:
             "" if load is None else f"{load:.0f}%",
             f"{max(known):.0f}" if known else "",
             number(gpu.get("power_mean_w")),
+            "" if difference is None else f"{difference:.1%}",
         ]
         lines.append(f"| {' | '.join(cells)} |")
+    lines += [
+        "",
+        "Differs from CPU: how far the outputs for one input are from those of the same model file "
+        "on the CPU, relative to their size.",
+    ]
     lines += ["", "## What ran where", "", "| Model | Backend | |", "|---|---|---|"]
     for run in runs:
         places = "; ".join(

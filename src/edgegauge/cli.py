@@ -726,6 +726,9 @@ def _print_model(model: ModelRecord) -> None:
                 unit = "layers" if device == "TensorRT" else "nodes"
                 text = f"{'':<8} {count} {unit} on {device}: {shown}{more}"
                 out.print(text, highlight=False, markup=False)
+            if check.cpu_difference is not None:
+                text = f"{'':<8} results differ from the CPU by {check.cpu_difference:.2%}"
+                out.print(text, highlight=False)
         else:
             message = escape(check.message)
             out.print(f"{check.backend:<8} [red]failed[/]: {message}", highlight=False)

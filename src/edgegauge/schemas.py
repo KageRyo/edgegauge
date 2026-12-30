@@ -53,6 +53,8 @@ class BackendCheck(BaseModel):
     placement: dict[str, int] = {}
     # The same nodes by operator, which explains why some of them stay on the CPU.
     operators: dict[str, dict[str, int]] = {}
+    # How far the outputs are from those of the CPU, relative to their size. None: not compared.
+    cpu_difference: float | None = None
 
 
 class ModelRecord(BaseModel):

@@ -42,6 +42,12 @@ export const plural = (count, word) => `${count.toLocaleString("en-US")} ${word}
 
 export const BACKENDS = { cpu: "CPU", cuda: "CUDA", tensorrt: "TensorRT" };
 
+/** How far the results of a backend are from those of the CPU. */
+export const sameAsCpu = (difference) =>
+  difference < 0.0005
+    ? "The results match those of the CPU."
+    : `The results differ from those of the CPU by ${(difference * 100).toFixed(difference < 0.1 ? 1 : 0)}%.`;
+
 /**
  * The command that repeats a run, with every option spelled out so later defaults cannot change it.
  * Names of inputs and dimensions come from the model file. Shells quote differently, so if a name

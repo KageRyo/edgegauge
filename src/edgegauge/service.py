@@ -46,6 +46,8 @@ COPY_CHUNK = 1024 * 1024
 BUSY_HOST_PCT = 25.0
 DETECTION_RETRY_SECONDS = 60.0
 ABANDONED_AFTER_SECONDS = 3600.0
+# Backends round differently, 8-bit models most of all: about 0.2. Wrong results are near 1.
+WRONG_RESULT = 0.5
 
 OnProgress = Callable[[RunRecord, dict[str, Any]], None]
 
@@ -222,6 +224,7 @@ class Service:
                         ok=True,
                         placement=result["placement"],
                         operators=result["operators"],
+                        cpu_difference=result["cpu_difference"],
                     )
                 )
             except EdgeGaugeError as error:
@@ -407,6 +410,7 @@ class _Execution:
         self.compiles = isinstance(get_backend(run.config.backend), CompilingBackend)
         self.engine = service.settings.engines_dir / f"{run.id}.engine"
         self.build: dict[str, float] | None = None
+        self.cpu_difference: float | None = None
 
     def record_environment(self) -> None:
         described = environment.current(self.service.environment())
@@ -433,9 +437,18 @@ class _Execution:
             "peak_memory_mb": resources["memory"]["peak_mb"],
         }
 
+    @property
+    def loadable(self) -> Path:
+        return self.engine if self.compiles else self.service.model_path(self.model.sha256)
+
+    def compare_with_cpu(self, stop: threading.Event, on_progress: OnProgress | None) -> None:
+        model = str(self.service.model_path(self.model.sha256))
+        task = {"task": "compare", "model": model}
+        result, _ = self._work(task, self.loadable, stop, on_progress)
+        self.cpu_difference = result["cpu_difference"]
+
     def run_round(self, stop: threading.Event, on_progress: OnProgress | None) -> None:
-        path = self.engine if self.compiles else self.service.model_path(self.model.sha256)
-        result, resources = self._work({"task": "round"}, path, stop, on_progress)
+        result, resources = self._work({"task": "round"}, self.loadable, stop, on_progress)
         self.rounds.append({**result, "resources": resources})
 
     def _work(
@@ -494,6 +507,16 @@ class _Execution:
         ]
         summary = stats.summarize(self.rounds, items_per_inference=self.run.config.batch_size)
         summary["build"] = self.build
+        summary["cpu_difference"] = self.cpu_difference
+        if (self.cpu_difference or 0) > WRONG_RESULT:
+            summary["warnings"].append(
+                {
+                    "code": "wrong_result",
+                    "message": "The results are far from those of the CPU "
+                    f"(difference {self.cpu_difference:.0%}). Something calculates wrongly here, "
+                    "so the speed means little.",
+                }
+            )
         summary["operators"] = operators = self.rounds[0]["operators"]
         nodes = {device: sum(kinds.values()) for device, kinds in operators.items()}
         on_cpu, total = nodes.get("CPU", 0), sum(nodes.values())
@@ -549,6 +572,8 @@ def _execute(
             item.record_environment()
             if item.compiles:
                 item.build_engine(stop, on_progress)
+            if get_backend(item.run.config.backend).device == "gpu":
+                item.compare_with_cpu(stop, on_progress)
     for number in range(max(i.run.config.rounds for i in items)):
         # Reverse every other round (A B, B A, ...), so that slow drift of the machine does not
         # always hit the same run.

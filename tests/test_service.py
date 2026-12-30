@@ -269,6 +269,8 @@ def compiler(service, cpu_environment, monkeypatch):
             if options["should_stop"]():
                 raise Cancelled
             return {"build_ns": 5_000_000, "engine_mb": 1.5}, {"memory": {"peak_mb": 10.0}}
+        if task["task"] == "compare":
+            return {"cpu_difference": 0.001}, {}
         config = {**task["config"], "backend": "cpu"}
         return run_worker({**task, "config": config}, **{**options, "gpu": False})
 
@@ -282,7 +284,8 @@ def test_an_engine_is_built_once_and_removed(service, register, fast_config, set
     service.execute()
     done = service.store.get_run(run.id)
     assert done.status is RunStatus.COMPLETED
-    assert compiler == ["build", "round", "round", "round"]
+    assert compiler == ["build", "compare", "round", "round", "round"]
+    assert done.summary["cpu_difference"] == 0.001
     assert done.summary["build"] == {"ms": 5.0, "engine_mb": 1.5, "peak_memory_mb": 10.0}
     assert done.environment["effective_threads"] is None
     assert list(settings.engines_dir.iterdir()) == []
@@ -300,7 +303,7 @@ def test_cancelling_a_build_stops_the_run(service, register, fast_config, settin
     assert list(settings.engines_dir.iterdir()) == []
 
 
-def test_a_gpu_run_that_stays_on_the_cpu_says_so(
+def test_a_gpu_run_says_when_it_means_little(
     service, register, fast_config, cpu_environment, monkeypatch
 ):
     model = register(b.linear())
@@ -312,7 +315,11 @@ def test_a_gpu_run_that_stays_on_the_cpu_says_so(
         {"CUDA": {"Conv": 3}, "CPU": {"Shape": 2}},
     ]
 
+    differences = [0.98, 0.18]  # A wrong result, and an 8-bit model that rounds differently
+
     def on_the_cpu(task, **options):
+        if task["task"] == "compare":
+            return {"cpu_difference": differences.pop(0)}, {}
         config = {**task["config"], "backend": "cpu"}
         found = run_worker({**task, "config": config}, **{**options, "gpu": False})
         return {**found[0], "operators": placed[0]}, found[1]
@@ -324,8 +331,8 @@ def test_a_gpu_run_that_stays_on_the_cpu_says_so(
         service.execute()
         summary = service.store.get_run(run.id).summary
         assert summary["operators"] == placed.pop(0)
-        codes.append("mostly_cpu" in [w["code"] for w in summary["warnings"]])
-    assert codes == [True, False]
+        codes.append({w["code"] for w in summary["warnings"]} & {"mostly_cpu", "wrong_result"})
+    assert codes == [{"mostly_cpu", "wrong_result"}, set()]
 
 
 def test_a_new_power_mode_is_noticed_while_the_server_runs(

@@ -864,6 +864,17 @@
             "type": "object",
             "title": "Operators",
             "default": {}
+          },
+          "cpu_difference": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cpu Difference"
           }
         },
         "type": "object",

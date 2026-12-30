@@ -1,7 +1,7 @@
 import { html, useState } from "../../vendor/htm-preact.js";
 import { request, useAction, useResource } from "../api.js";
 import { Histogram, ResourceLine, Ruler, RulerScale, rulerDomain, Sequence } from "../charts.js";
-import { BACKENDS, command, megabytes, ms, number, percent, plural, when } from "../format.js";
+import { BACKENDS, command, sameAsCpu, megabytes, ms, number, percent, plural, when } from "../format.js";
 import { go, Notice, Placement, Problem, Status } from "../parts.js";
 
 const isActive = (run) => run.status === "queued" || run.status === "running";
@@ -64,6 +64,7 @@ const PHASES = {
   starting: "Starting a fresh process",
   preparing: "Creating the input data",
   building: "Building the engine for this GPU",
+  checking: "Comparing one result with the CPU",
   loading: "Loading the model",
   warmup: "Warming up",
   measuring: "Measuring inference",
@@ -81,7 +82,7 @@ function Progress({ run }) {
     </p>`;
   return html`
     <div class="stack-s" role="status">
-      <p>${PHASES[p.phase] ?? p.phase}${p.phase !== "building" && `, round ${p.round} of ${p.rounds}`}</p>
+      <p>${PHASES[p.phase] ?? p.phase}${!["building", "checking"].includes(p.phase) && `, round ${p.round} of ${p.rounds}`}</p>
       <div class="progress" role="progressbar" aria-valuenow=${p.percent} aria-valuemin="0" aria-valuemax="100">
         <div style=${{ width: `${p.percent}%` }}></div>
       </div>
@@ -185,6 +186,7 @@ function Results({ run }) {
         ${known(hottest) && html`<${Figure} label="Temperature" value=${html`${Math.round(hottest)} <small>°C</small>`} note="Highest while measuring" />`}
       </dl>
       ${gpu && html`<${Placement} operators=${s.operators} />`}
+      ${known(s.cpu_difference) && html`<p class="small quiet">${sameAsCpu(s.cpu_difference)}</p>`}
     </section>
 
     ${chart &&

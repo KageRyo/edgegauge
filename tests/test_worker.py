@@ -124,6 +124,17 @@ def test_decoding_and_encoding_only_count_end_to_end(fake_round, monkeypatch):
     assert min(result["end_to_end"]["duration_ns"]) >= 21e6
 
 
+def test_difference_between_two_backends():
+    a = np.array([[3.0, 4.0]], dtype=np.float32)
+    count = np.array([7])
+    assert worker._difference(None, [a]) is None
+    assert worker._difference([a, count], [a.astype(np.float16), count.astype(np.int32)]) == 0
+    assert worker._difference([a], [a * 1.1]) == pytest.approx(0.1 / 1.1)
+    assert worker._difference([a, a], [a, a[:, ::-1]]) > 0.2  # The worst output counts.
+    assert worker._difference([a], [a * np.nan]) == 1
+    assert worker._difference([a * 0], [a * 0]) == 0
+
+
 def test_resources_of_a_real_round(start):
     result, resources = start(b.slow(repeats=20), iterations=50, intra_op_threads=1)
     assert resources["memory"]["peak_mb"] >= resources["memory"]["before_load_mb"] > 0

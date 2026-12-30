@@ -88,7 +88,7 @@ def test_cuda_run_uses_the_device(cuda_compiled_in, service, register, fast_conf
     service.refresh_environment()
     model = register(b.slow(repeats=20))
     assert model.check_for("cuda").placement.get("CUDA", 0) >= 20
-    run = service.submit(model.id, fast_config(backend="cuda", iterations=200))
+    run = service.submit(model.id, fast_config(backend="cuda", iterations=3000))
     service.execute()
     done = service.store.get_run(run.id)
     assert done.status is RunStatus.COMPLETED

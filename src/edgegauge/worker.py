@@ -234,18 +234,69 @@ def check_model(task: dict[str, Any], emit: Emit) -> dict[str, Any]:
     backend = get_backend(config.backend)
     backend.prepare()
     path = Path(task["path"])
+    feeds = make_pool(specs, config)[0]
+    expected = _on_the_cpu(path, feeds) if backend.device == "gpu" else None
     compiles = isinstance(backend, CompilingBackend)
     session = _load(backend, _build(backend, path, specs, config) if compiles else path, config)
-    feeds = make_pool(specs, config)[0]
     try:
-        session.run(feeds)
+        outputs = session.run(feeds)
     except Exception as error:
         raise _failure("inference_failed", error) from error
     operators = session.placement()
     return {
         "placement": {device: sum(found.values()) for device, found in operators.items()},
         "operators": operators,
+        "cpu_difference": _difference(expected, outputs),
     }
+
+
+def compare_with_cpu(task: dict[str, Any], emit: Emit) -> dict[str, Any]:
+    """Run one inference with exactly what is going to be measured, and the same on the CPU.
+
+    A runtime can be fast and wrong. A process of its own keeps this out of the measurement.
+    """
+    config = RunConfig.model_validate(task["config"])
+    specs = [TensorSpec.model_validate(s) for s in task["inputs"]]
+    emit({"event": "phase", "phase": "checking"})
+    feeds = make_pool(specs, config)[0]
+    expected = _on_the_cpu(Path(task["model"]), feeds)
+    backend = get_backend(config.backend)
+    backend.prepare()
+    session = _load(backend, Path(task["path"]), config)
+    try:
+        return {"cpu_difference": _difference(expected, session.run(feeds))}
+    except Exception:
+        return {"cpu_difference": None}  # The rounds will count and report the failure.
+
+
+def _on_the_cpu(path: Path, feeds: data.Feeds) -> list[np.ndarray[Any, Any]] | None:
+    try:
+        backend = get_backend("cpu")
+        backend.prepare()
+        return backend.load(path).run(feeds)
+    except Exception:
+        return None  # Some models work on one backend only.
+
+
+def _difference(
+    expected: list[np.ndarray[Any, Any]] | None, found: list[np.ndarray[Any, Any]]
+) -> float | None:
+    """The worst output's distance from the expected one, relative to the larger of the two."""
+    if expected is None:
+        return None
+    worst = 0.0
+    for a, b in zip(expected, found, strict=True):
+        if a.dtype.kind not in "biuf":
+            continue
+        x, y = a.astype(np.float64).ravel(), b.astype(np.float64).ravel()
+        usable = np.isfinite(x)
+        if x.shape != y.shape or not np.array_equal(usable, np.isfinite(y)):
+            return 1.0
+        x, y = x[usable], y[usable]
+        size = max(float(np.linalg.norm(x)), float(np.linalg.norm(y)))
+        if size:
+            worst = max(worst, float(np.linalg.norm(x - y)) / size)
+    return worst
 
 
 def probe_backend(task: dict[str, Any], emit: Emit) -> dict[str, Any]:
@@ -288,6 +339,7 @@ def inspect(task: dict[str, Any], emit: Emit) -> dict[str, Any]:
 
 TASKS: dict[str, Callable[[dict[str, Any], Emit], dict[str, Any]]] = {
     "build": build_engine,
+    "compare": compare_with_cpu,
     "round": run_round,
     "check": check_model,
     "probe": probe_backend,
@@ -347,7 +399,8 @@ def main() -> None:
 
     def fail(code: str, message: str) -> None:
         # Errors are stored and exported. Where the file lies is nobody else's business.
-        for key, name in (("path", "the model file"), ("output", "the engine file")):
+        files = {"path": "the model file", "model": "the model file", "output": "the engine file"}
+        for key, name in files.items():
             message = message.replace(task.get(key) or "\0", name)
         emit({"event": "error", "code": code, "message": readable(message)})
 

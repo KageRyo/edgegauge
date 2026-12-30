@@ -1,6 +1,6 @@
 import { html } from "../../vendor/htm-preact.js";
 import { request, useAction, useResource } from "../api.js";
-import { BACKENDS, bytes, plural, shape, when } from "../format.js";
+import { BACKENDS, bytes, plural, sameAsCpu, shape, when } from "../format.js";
 import { go, mostlyOnCpu, Notice, Placement, Problem, RunForm, RunTable } from "../parts.js";
 
 const active = (page) => page.items.some((r) => r.status === "queued" || r.status === "running");
@@ -81,7 +81,8 @@ export function ModelPage({ id }) {
                   <b>${BACKENDS[c.backend] ?? c.backend}</b>
                   ${c.ok ? html` <span class="good">works</span>` : html` <span class="bad">failed</span>`}
                 </p>
-                ${c.ok ? html`<${Placement} placement=${c.placement} operators=${c.operators} />` : html`<p class="small">${c.message}</p>`}
+                ${c.ok ? html`<${Placement} placement=${c.placement} operators=${c.operators} />
+                      ${Number.isFinite(c.cpu_difference) && html`<p class="small">${sameAsCpu(c.cpu_difference)}</p>`}` : html`<p class="small">${c.message}</p>`}
               </div>
             `,
           )}
