@@ -319,6 +319,8 @@ def _logger(trt: Any) -> Any:
                 self.errors.append(message)
 
         def explain(self, details: list[str] | None = None) -> str:
-            return " ".join(dict.fromkeys([*(details or []), *self.errors]))[:400]
+            text = " ".join(dict.fromkeys([*(details or []), *self.errors]))
+            # After the reason, the parser prints the whole node and its own call stack.
+            return text.split("ModelImporter.cpp")[0].strip()[:400]
 
     return Logger()

@@ -197,6 +197,8 @@ class _Watch:
             return 0.0
         try:
             rss_mb = self._process.memory_info().rss / MIB
+            if not rss_mb:
+                return 0.0  # The process has just ended.
             self._peak_mb = max(self._peak_mb, rss_mb)
             if now - self._last < SAMPLE_INTERVAL * 0.9:
                 return rss_mb

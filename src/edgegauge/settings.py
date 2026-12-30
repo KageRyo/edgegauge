@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+import psutil
 from platformdirs import user_cache_path, user_data_path
 from pydantic import Field, field_validator
 from pydantic_settings import (
@@ -42,7 +43,10 @@ class Settings(BaseSettings):
 
     max_model_mb: int = Field(default=512, ge=1, le=2048)
     max_input_mb: int = Field(default=256, ge=1)
-    max_memory_mb: int = Field(default=8192, ge=256)
+    # A limit above the memory of a small board would not protect anything.
+    max_memory_mb: int = Field(
+        default_factory=lambda: min(8192, psutil.virtual_memory().total * 3 // 4 // MIB), ge=256
+    )
     max_run_seconds: int = Field(default=1800, ge=1)
     check_timeout_seconds: int = Field(default=120, ge=1)
     max_queued_runs: int = Field(default=50, ge=1)
