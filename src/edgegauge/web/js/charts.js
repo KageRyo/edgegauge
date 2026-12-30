@@ -1,7 +1,9 @@
 import { html, useEffect, useMemo, useRef, useState } from "../vendor/htm-preact.js";
 import { ms, number } from "./format.js";
 
-export const SERIES = ["var(--series-1)", "var(--series-2)", "var(--series-3)", "var(--series-4)"];
+// Charts of one run use one colour. In a comparison the baseline is grey and the others stand out.
+const DATA = "var(--data)";
+export const SERIES = ["var(--baseline)", DATA, "var(--series-3)", "var(--series-4)"];
 
 // Scales
 
@@ -161,77 +163,22 @@ export function Legend({ items }) {
   `;
 }
 
-// The gauge: how many times as long a run takes as the baseline. The scale is logarithmic, so that
-// twice as fast and twice as slow are equally far from the middle.
-
-const GAUGE = { height: 34, track: 22, edge: 34 };
-
-function gaugeScale(rows, width) {
-  const all = rows.flatMap((r) => [r.factor, ...r.rounds]);
-  const low = Math.min(-1, Math.floor(Math.log2(Math.min(...all, 1))));
-  const high = Math.max(1, Math.ceil(Math.log2(Math.max(...all, 1))));
-  const steps = Array.from({ length: high - low + 1 }, (_, i) => low + i);
-  return { x: log([2 ** low, 2 ** high], [GAUGE.edge, width - GAUGE.edge]), steps };
-}
-
-const stepLabel = (step) => (step === 0 ? "same" : `${2 ** Math.abs(step)}× ${step < 0 ? "faster" : "slower"}`);
-
 /**
- * One needle per run. `rows` have a name, a colour, a result to show and, if the run can be
- * compared, a factor and the factors of its rounds. `limit` is the allowed change in percent.
+ * One value of a run and its rounds, on a scale that starts at 0 and ends at `top`. All runs of a
+ * metric share the scale. The dashed line is the limit.
  */
-export function Gauge({ rows, limit }) {
-  const [ref, width] = useWidth();
-  // The needles start at the baseline and swing out once, which shows where they are read from.
-  const [swung, setSwung] = useState(false);
-  useEffect(() => {
-    if (!width) return undefined;
-    const timer = setTimeout(() => setSwung(true), 60);
-    return () => clearTimeout(timer);
-  }, [width > 0]);
-  const measured = rows.filter((r) => r.factor);
-  const { x, steps } = gaugeScale(measured, Math.max(width, 200));
-  const every = width / steps.length < 78 ? 2 : 1;
-  const share = 1 + limit / 100;
+export function Strip({ value, rounds, top, color, limit, unit }) {
+  const at = (v) => `${Math.min(100, (v / top) * 100)}%`;
+  const text = `${number(value)} ${unit}. Rounds: ${rounds.map(number).join(", ")}`;
   return html`
-    <div class="gauge">
-      ${rows.map(
-        (r) => html`
-          <div class="gauge-row">
-            <p class="gauge-name">${r.name}</p>
-            <div class="gauge-track">
-              ${width > 0 &&
-              r.factor &&
-              html`<svg width=${width} height=${GAUGE.height} aria-hidden="true">
-                <rect class="gauge-band" x=${x(1 / share)} y=${GAUGE.track - 9} width=${x(share) - x(1 / share)} height="18" />
-                <line class="axis-line" x1=${x(2 ** steps[0])} x2=${x(2 ** steps.at(-1))} y1=${GAUGE.track} y2=${GAUGE.track} />
-                <line class="gauge-zero" x1=${x(1)} x2=${x(1)} y1=${GAUGE.track - 9} y2=${GAUGE.track + 9} />
-                ${r.rounds.map((f) => html`<circle cx=${x(f)} cy=${GAUGE.track} r="4" fill=${r.color} opacity="0.45" />`)}
-                <g class="gauge-needle" style=${{ transform: `translateX(${swung ? x(r.factor) : x(1)}px)` }}>
-                  <path d=${`M-7 0H7L0 ${GAUGE.track - 9}Z`} fill=${r.color} />
-                  <line y1=${GAUGE.track - 10} y2=${GAUGE.track + 9} stroke=${r.color} stroke-width="3" />
-                </g>
-              </svg>`}
-            </div>
-            <div class="gauge-result">${r.result}</div>
-          </div>
-        `,
-      )}
-      <div class="gauge-row" aria-hidden="true">
-        <div class="gauge-track" ref=${ref}>
-          ${width > 0 &&
-          measured.length > 0 &&
-          html`<div class="chart"><svg width=${width} height="22">
-            ${steps
-              .filter((s) => s % every === 0)
-              .map((s) => html`
-                <line class="axis-line" x1=${x(2 ** s)} x2=${x(2 ** s)} y2="5" />
-                <text x=${x(2 ** s)} y="18" text-anchor="middle">${stepLabel(s)}</text>
-              `)}
-          </svg></div>`}
-        </div>
-      </div>
-    </div>
+    <svg role="img" aria-label=${text}>
+      <title>${text}</title>
+      <line class="grid-line" x1="0" x2="100%" y1="10" y2="10" />
+      <rect y="6" width=${at(value)} height="8" fill=${color} opacity="0.25" />
+      <line x1=${at(value)} x2=${at(value)} y1="2" y2="18" stroke=${color} stroke-width="2.5" />
+      ${rounds.map((r) => html`<circle cx=${at(r)} cy="10" r="3" fill=${color} stroke="var(--page)" stroke-width="1" />`)}
+      ${limit && html`<line class="reference" x1=${at(limit)} x2=${at(limit)} y1="0" y2="20" />`}
+    </svg>
   `;
 }
 
@@ -245,7 +192,7 @@ export function rulerDomain(runs, extra = []) {
   return values.length ? niceLog(Math.min(...values), Math.max(...values)) : null;
 }
 
-const RULER_WIDTH = 190;
+const RULER_WIDTH = 160;
 
 export function RulerScale({ domain }) {
   const x = log(domain, [6, RULER_WIDTH - 6]);
@@ -277,7 +224,7 @@ function minorTicks([low, high]) {
   return found;
 }
 
-export function Ruler({ latency, domain, color = SERIES[0] }) {
+export function Ruler({ latency, domain, color = DATA }) {
   const x = log(domain, [6, RULER_WIDTH - 6]);
   const text = `p50 ${ms(latency.p50)}, p95 ${ms(latency.p95)}, p99 ${ms(latency.p99)}`;
   return html`
@@ -320,7 +267,7 @@ export function Histogram({ histogram, latency }) {
       marks: html`
         ${bins.map((n, i) =>
           n
-            ? html`<path d=${column(i * step + 1, y(n), step - 2, height - y(n))} fill=${SERIES[0]} />`
+            ? html`<path d=${column(i * step + 1, y(n), step - 2, height - y(n))} fill=${DATA} />`
             : null,
         )}
         <line class="axis-line" x2=${width} y1=${height} y2=${height} />
@@ -351,7 +298,7 @@ export function Histogram({ histogram, latency }) {
   };
   return html`
     <${Plot}
-      height=${260}
+      height=${230}
       margin=${{ top: 52, right: 76, bottom: 42, left: 4 }}
       label=${`Distribution of inference latency. Median ${ms(latency.p50)}, p99 ${ms(latency.p99)}.`}
       draw=${draw}
@@ -393,7 +340,7 @@ export function Sequence({ samples }) {
           .map((s) => html`<line class="axis-line" x1=${s.at} x2=${s.at} y2=${height} />`)}
         ${good.map(
           (s) =>
-            html`<circle cx=${at.get(s)} cy=${y(s.inference_ms)} r="2" fill=${SERIES[0]} opacity="0.55" />`,
+            html`<circle cx=${at.get(s)} cy=${y(s.inference_ms)} r="2" fill=${DATA} opacity="0.55" />`,
         )}
       `,
       hover: (px, py) => {
@@ -408,7 +355,7 @@ export function Sequence({ samples }) {
         return {
           x: cx,
           y: cy,
-          marks: html`<circle cx=${cx} cy=${cy} r="5" fill=${SERIES[0]} stroke="var(--panel)" stroke-width="2" />`,
+          marks: html`<circle cx=${cx} cy=${cy} r="5" fill=${DATA} stroke="var(--page)" stroke-width="2" />`,
           lines: [
             { value: ms(best.inference_ms), label: `round ${best.round}, inference ${best.seq + 1}` },
           ],
@@ -458,11 +405,11 @@ export function ResourceLine({ timeline, field, unit }) {
             x=${x(measured[0].t)}
             width=${Math.max(2, x(measured.at(-1).t) - x(measured[0].t))}
             height=${height}
-            fill=${SERIES[0]}
+            fill=${DATA}
             opacity="0.1"
           />`}
           ${list.length > 1 &&
-          html`<path d=${`M${line}`} fill="none" stroke=${SERIES[0]} stroke-width="2" stroke-linejoin="round" />`}
+          html`<path d=${`M${line}`} fill="none" stroke=${DATA} stroke-width="2" stroke-linejoin="round" />`}
         `;
       }),
       hover: (px) => {
@@ -473,7 +420,7 @@ export function ResourceLine({ timeline, field, unit }) {
           y: y(p.value),
           marks: html`
             <line class="axis-line" x1=${x(p.t)} x2=${x(p.t)} y2=${height} />
-            <circle cx=${x(p.t)} cy=${y(p.value)} r="4" fill=${SERIES[0]} stroke="var(--panel)" stroke-width="2" />
+            <circle cx=${x(p.t)} cy=${y(p.value)} r="4" fill=${DATA} stroke="var(--page)" stroke-width="2" />
           `,
           lines: [{ value: `${number(p.value)} ${unit}`, label: `round ${p.round}, ${p.phase}` }],
         };
@@ -492,64 +439,6 @@ export function ResourceLine({ timeline, field, unit }) {
 }
 
 // Charts that compare runs
-
-/** One row per run: a dot for each round, and a bar mark for the value over all rounds. */
-export function RoundDots({ rows, unit, limit }) {
-  const all = rows.flatMap((r) => [r.value, ...r.rounds]).filter((v) => v !== null);
-  const rowHeight = 34;
-  const draw = ({ width, height }) => {
-    const top = Math.max(...all, limit ?? 0) * 1.06;
-    const x = linear([0, top], [0, width]);
-    const middle = (i) => i * rowHeight + rowHeight / 2;
-    return {
-      xTicks: ticks([0, top], Math.max(2, width / 80)).map((t) => ({ at: x(t), text: tickLabel(t), line: true })),
-      marks: html`
-        ${limit !== null &&
-        limit !== undefined &&
-        html`<line class="reference" x1=${x(limit)} x2=${x(limit)} y1="0" y2=${height} />`}
-        ${rows.map(
-          (r, i) => html`
-            <line class="grid-line" x2=${x(r.value)} y1=${middle(i)} y2=${middle(i)} />
-            ${r.rounds.map(
-              (v) => html`<circle
-                cx=${x(v)}
-                cy=${middle(i)}
-                r="5"
-                fill=${r.color}
-                stroke="var(--panel)"
-                stroke-width="1.5"
-                opacity="0.75"
-              />`,
-            )}
-            <rect x=${x(r.value) - 1.5} y=${middle(i) - 12} width="3" height="24" rx="1" fill="var(--ink)" />
-          `,
-        )}
-      `,
-      hover: (px, py) => {
-        const i = Math.floor(py / rowHeight);
-        const row = rows[i];
-        if (!row) return null;
-        return {
-          x: x(row.value),
-          y: middle(i),
-          lines: [
-            { value: `${number(row.value)} ${unit}`, label: row.label, color: row.color },
-            { value: row.rounds.map(number).join(", "), label: "per round" },
-          ],
-        };
-      },
-    };
-  };
-  return html`
-    <${Plot}
-      height=${rows.length * rowHeight + 26}
-      margin=${{ top: 0, right: 12, bottom: 26, left: 6 }}
-      label=${rows.map((r) => `${r.label}: ${number(r.value)} ${unit}`).join("; ")}
-      draw=${draw}
-      deps=${[rows, limit]}
-    />
-  `;
-}
 
 /** Share of inferences that finished within a given time, one line per run. */
 export function Distribution({ series }) {

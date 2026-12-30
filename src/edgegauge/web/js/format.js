@@ -42,6 +42,8 @@ export const plural = (count, word) => `${count.toLocaleString("en-US")} ${word}
 
 export const BACKENDS = { cpu: "CPU", cuda: "CUDA", tensorrt: "TensorRT" };
 
+export const difference = (share) => (share < 0.0005 ? "Same" : `${(share * 100).toFixed(share < 0.1 ? 1 : 0)}% different`);
+
 /** How far the results of a backend are from those of the CPU. */
 export const sameAsCpu = (difference) =>
   difference < 0.0005
