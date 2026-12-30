@@ -62,7 +62,8 @@ It uses the same data as the web interface. [All commands](docs/usage.md)
 `gate` measures two model files alternately on the same machine and ends with exit code 1 if the second one is slower than the limits allow. Nothing has to be stored between jobs.
 
 ```console
-$ uvx --from "edgegauge[cpu] @ git+https://github.com/KageRyo/edgegauge@v0.1.0" edgegauge gate released.onnx candidate.onnx
+$ uvx --from "edgegauge[cpu] @ git+https://github.com/KageRyo/edgegauge@v0.1.0" \
+    edgegauge gate released.onnx candidate.onnx
 ```
 
 With the 8-bit MobileNetV2 as the released model and the 32-bit one as the candidate, it prints:

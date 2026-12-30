@@ -62,7 +62,8 @@ $ uv run --no-sync edgegauge compare 基準的編號 新版的編號
 `gate` 在同一台機器上輪流量測兩個模型檔。第二個模型變慢的幅度超過門檻時，結束碼是 1。不同次的 CI 之間不需要保存任何資料。
 
 ```console
-$ uvx --from "edgegauge[cpu] @ git+https://github.com/KageRyo/edgegauge@v0.1.0" edgegauge gate released.onnx candidate.onnx
+$ uvx --from "edgegauge[cpu] @ git+https://github.com/KageRyo/edgegauge@v0.1.0" \
+    edgegauge gate released.onnx candidate.onnx
 ```
 
 以 8 位元的 MobileNetV2 當舊版、32 位元的當新版，會印出：
