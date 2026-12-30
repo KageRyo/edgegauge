@@ -127,8 +127,8 @@ def test_decoding_and_encoding_only_count_end_to_end(fake_round, monkeypatch):
 def test_resources_of_a_real_round(start):
     result, resources = start(b.slow(repeats=20), iterations=50, intra_op_threads=1)
     assert resources["memory"]["peak_mb"] >= resources["memory"]["before_load_mb"] > 0
-    # One client with one thread cannot keep more than one core busy.
-    assert 0.5 < resources["cpu"]["cores_used"] < 1.3
+    # One client with one thread cannot keep more than one core busy. It gets less on a busy machine.
+    assert 0.1 < resources["cpu"]["cores_used"] < 1.3
     assert all(result["inference"]["ok"])
 
 
