@@ -3,12 +3,26 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 from platformdirs import user_cache_path, user_data_path
 from pydantic import Field, field_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import (
+    BaseSettings,
+    DotEnvSettingsSource,
+    PydanticBaseSettingsSource,
+    SettingsConfigDict,
+)
 
 MIB = 1024 * 1024
+# These open the server to others. A .env file is read from the current folder, which can be one
+# that was downloaded together with a model, so it does not get to decide them.
+ENVIRONMENT_ONLY = ("allow_remote", "allowed_hosts")
+
+
+class _LocalFile(DotEnvSettingsSource):
+    def __call__(self) -> dict[str, Any]:
+        return {k: v for k, v in super().__call__().items() if k not in ENVIRONMENT_ONLY}
 
 
 class Settings(BaseSettings):
@@ -32,6 +46,17 @@ class Settings(BaseSettings):
     max_run_seconds: int = Field(default=1800, ge=1)
     check_timeout_seconds: int = Field(default=120, ge=1)
     max_queued_runs: int = Field(default=50, ge=1)
+
+    @classmethod
+    def settings_customise_sources(
+        cls,
+        settings_cls: type[BaseSettings],
+        init_settings: PydanticBaseSettingsSource,
+        env_settings: PydanticBaseSettingsSource,
+        dotenv_settings: PydanticBaseSettingsSource,
+        file_secret_settings: PydanticBaseSettingsSource,
+    ) -> tuple[PydanticBaseSettingsSource, ...]:
+        return init_settings, env_settings, _LocalFile(settings_cls)
 
     @field_validator("data_dir", "lock_file")
     @classmethod
@@ -60,6 +85,8 @@ class Settings(BaseSettings):
         return self.host in {"127.0.0.1", "localhost", "::1"}
 
     def prepare(self) -> None:
-        self.models_dir.mkdir(parents=True, exist_ok=True)
+        # Results and models are private to this account. An existing directory stays as it is.
+        self.data_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        self.models_dir.mkdir(exist_ok=True)
         self.engines_dir.mkdir(exist_ok=True)
         self.lock_file.parent.mkdir(parents=True, exist_ok=True)

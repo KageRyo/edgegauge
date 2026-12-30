@@ -151,6 +151,18 @@ def test_errors_have_their_own_exit_code(run, files, tmp_path):
     assert run("runs", "show", "missing").exit_code == cli.EXIT_ERROR
 
 
+def test_a_file_in_the_folder_cannot_open_the_server(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    lines = ["EDGEGAUGE_PORT=9000", "EDGEGAUGE_ALLOW_REMOTE=true", "EDGEGAUGE_ALLOWED_HOSTS=evil"]
+    (tmp_path / ".env").write_text("\n".join(lines))
+    settings = Settings()
+    assert settings.port == 9000
+    assert not settings.allow_remote
+    assert "evil" not in settings.allowed_host_set
+    monkeypatch.setenv("EDGEGAUGE_ALLOW_REMOTE", "true")
+    assert Settings().allow_remote
+
+
 def test_server_does_not_open_to_the_network_by_accident(run):
     result = run("serve", "--host", "0.0.0.0")
     assert result.exit_code == cli.EXIT_ERROR

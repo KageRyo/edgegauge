@@ -93,7 +93,8 @@ class Store:
                 raise EdgeGaugeError(
                     "database_version",
                     f"{path} was written by another EdgeGauge version "
-                    f"(schema {version}, expected {SCHEMA_VERSION}).",
+                    f"(schema {version}, expected {SCHEMA_VERSION}). Use that version to export "
+                    "its runs, or choose another data directory.",
                     status=500,
                 )
 

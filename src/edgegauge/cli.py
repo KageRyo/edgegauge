@@ -107,7 +107,8 @@ def serve(
             raise EdgeGaugeError(
                 "remote_access",
                 f"Listening on {settings.host} would open EdgeGauge to other machines, and it has "
-                "no login. Set EDGEGAUGE_ALLOW_REMOTE=true if you have protected it another way.",
+                "no login. If you protect it in another way, set EDGEGAUGE_ALLOW_REMOTE=true as an "
+                "environment variable. A .env file cannot do that.",
             )
         web = create_app(settings)
         err.print(f"EdgeGauge is starting on http://{settings.host}:{settings.port}")
