@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import unicodedata
 from typing import Any
 
 
@@ -32,7 +33,16 @@ def readable(text: str, limit: int = 500) -> str:
     Such text ends up in terminals, logs and CI output, which act on escape sequences.
     """
     line = " ".join(text[: 10 * limit].split())[:limit]
-    return "".join(c if c.isprintable() else "\N{REPLACEMENT CHARACTER}" for c in line)
+    return "".join("\N{REPLACEMENT CHARACTER}" if is_control(c) else c for c in line)
+
+
+def is_control(character: str) -> bool:
+    """Characters that steer a terminal or change the order in which text is shown."""
+    return (
+        unicodedata.category(character) in {"Cc", "Cs", "Zl", "Zp"}
+        or "\u202a" <= character <= "\u202e"
+        or "\u2066" <= character <= "\u2069"
+    )
 
 
 def not_found(kind: str, ident: str) -> EdgeGaugeError:

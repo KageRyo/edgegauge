@@ -61,8 +61,15 @@ def test_names_and_shapes_that_only_cause_trouble_are_refused(inspect):
     assert refused(inspect, b.linear([f"d{i}" for i in range(65)])) == "unsupported_type"
     # Names are stored, listed on every page, and printed in terminals and CI logs.
     assert refused(inspect, b.linear(("n" * 1_100_000, 4))) == "too_many_names"
-    for name in ("\x1b]52;c;ZXZpbA==\x07", "a\n::error::injected", "\u202egnp.exe"):
+    for name in ("\x1b]52;c;ZXZpbA==\x07", "a\n::error::injected", "\u202egnp.exe", "\u2028"):
         assert refused(inspect, b.linear((name, 4))) == "unprintable_name"
+    # Unusual, and harmless: a wide space, a joiner that Persian needs, an emoji made of parts
+    for name in (
+        "入力\u3000画像",
+        "\N{ARABIC LETTER YEH}\u200c\N{ARABIC LETTER KHAH}",
+        "\N{WOMAN}\u200d\N{PERSONAL COMPUTER}",
+    ):
+        assert inspect(b.linear((name, 4)))["inputs"][0]["shape"] == [name, 4]
     model = b.linear()
     model.producer_name = "exporter\x1b[31m"
     assert "\x1b" not in inspect(model)["producer"]

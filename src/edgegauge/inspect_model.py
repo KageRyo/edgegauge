@@ -16,7 +16,7 @@ import onnx
 from google.protobuf.message import DecodeError, Message
 from onnx import ModelProto, NodeProto, TensorProto
 
-from edgegauge.errors import EdgeGaugeError, readable
+from edgegauge.errors import EdgeGaugeError, is_control, readable
 from edgegauge.inputs import SUPPORTED_DTYPES
 
 # Operators that are part of ONNX itself or built into ONNX Runtime. Anything else would
@@ -66,7 +66,7 @@ def inspect_model(path: Path) -> dict[str, Any]:
             status=422,
         )
     # The runtime needs names exactly as they are, so they cannot be cleaned up like a message.
-    if not all(text.isprintable() for text in _strings(described)):
+    if any(is_control(c) for text in _strings(described) for c in text):
         raise EdgeGaugeError(
             "unprintable_name", "A name in this file has control characters.", status=422
         )

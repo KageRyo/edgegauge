@@ -101,6 +101,7 @@ def run_round(task: dict[str, Any], emit: Emit) -> dict[str, Any]:
         "before_load_mb": before_load / MIB,
         "after_load_mb": after_load / MIB,
         "input_digest": data.digest(batches),
+        "operators": session.placement(),
     }
 
 
@@ -346,8 +347,9 @@ def main() -> None:
 
     def fail(code: str, message: str) -> None:
         # Errors are stored and exported. Where the file lies is nobody else's business.
-        text = message.replace(task.get("path") or "\0", "the model file")
-        emit({"event": "error", "code": code, "message": readable(text)})
+        for key, name in (("path", "the model file"), ("output", "the engine file")):
+            message = message.replace(task.get(key) or "\0", name)
+        emit({"event": "error", "code": code, "message": readable(message)})
 
     emit({"event": "started", "pid": os.getpid()})
     task = json.loads(sys.stdin.readline())

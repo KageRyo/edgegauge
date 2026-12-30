@@ -69,6 +69,9 @@ class FakeBackend:
         self.options = (threads, optimization, clients)
         return self
 
+    def placement(self):
+        return {}
+
     def run(self, feeds):
         with self.lock:
             self.calls += 1
